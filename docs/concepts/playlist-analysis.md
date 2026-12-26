@@ -68,6 +68,79 @@ Checked against the facts: the years (1992 to 2026), stoner rock at 65%, the 123
 - The write-up does not name the artists with the most tracks (Melvins and All Them Witches, three each), which the prompt asks for.
 - The facts list "How Soon Is Now" as an artist with 13.6 million views. That is a data error: one track in the playlist has its artist and title swapped (artist "How Soon Is Now", title "Johnny Marr Live At The Crazy Face Factory"). The write-up leaves it out, but it is in the artist and popularity facts. Fixing the row needs a decision from the owner, and is not done here.
 
+## Livelier rewrites (gemma3:1b and hermes3:3b)
+
+Each description above was given to a model with one instruction: rewrite it more lyrical and fun, keep every number and name, add nothing. Each model ran twice per list. The check here is automatic and only looks at numbers and names. A rewrite that passes can still get a fact wrong, so the notes are from reading each one. AI-generated; review before use.
+
+| List | Model | Sample | Numbers | Names kept | Notes |
+|---|---|---|---|---|---|
+| Decade: 2010s | gemma3:1b | 1 | missing 99 | 7 of 7 | 99 is written as "ninety-nine", so the number check counts it as lost. Figures otherwise right; "a staggering 2.7 billion views" is kept. |
+| Decade: 2010s | gemma3:1b | 2 | missing 2.7, 99 | 7 of 7 | The figure is changed: "2.7 billion" becomes "two. Seven billion". This is a wrong number, not a style choice. |
+| Decade: 2010s | hermes3:3b | 1 | all kept | 7 of 7 | No changed figure or attribution found. The one of its two lines that carries the facts is accurate. |
+| Decade: 2010s | hermes3:3b | 2 | missing 2010 | 7 of 7 | The year is dropped (no 2010s anywhere) and "alter-nation skies" is a made-up word. The figures are kept. |
+| Genre: Stoner & Doom | gemma3:1b | 1 | all kept | 3 of 3 | Figures right. Adds an invented framing: "a whole decade of rock" for a list spanning 1992 to 2026. |
+| Genre: Stoner & Doom | gemma3:1b | 2 | missing 1992, 2000, 2010, 2026, 65; new 26, 92 | 3 of 3 | Wrong attribution: "the artist, T. J. White, is a featured guest". T. J. White is the artist; Dave Grohl is the guest. |
+| Genre: Stoner & Doom | hermes3:3b | 1 | missing 2010; new 20 | 3 of 3 | "20-teens" stands in for 2010s, which the number check flags. No wrong figure or attribution found. |
+| Genre: Stoner & Doom | hermes3:3b | 2 | missing 2010; new 20 | 3 of 3 | Same "20-teens" stand-in. Otherwise the figures and the guest are right. |
+
+#### Decade: 2010s
+
+gemma3:1b, sample 1:
+
+> Alright, gather ‘round, let’s crank up the vibes! This playlist is a swirling, dreamy journey through the 2010s, a sonic tapestry woven with angst and longing. We’ve got ninety-nine tracks, a deep dive into alternative rock and psychedelic vibes – think brooding melodies and moments of intense emotion. Seriously, this playlist is a *mood*.  And the reigning champion? ‘Somebody That I Used to Know’ by Gotye – a staggering 2.7 billion views!  Vektor, Dinosaur Jr., and Ty Segall all take center stage, appearing twice each, adding layers of sonic texture.  We’ve also got a delightful surprise with guest appearances from the legendary Robert Smith and the ethereal Lauren Bennett & GoonRock. Let’s get this party started!
+
+gemma3:1b, sample 2:
+
+> Alright, gather ‘round, let’s crank up the vibes! This playlist is a swirling storm of sound, a decade-long journey through the emotional landscape of the 2010s. We’ve got ninety-nine tracks, a sonic tapestry woven with the threads of alternative rock and that delightfully melancholic psychedelic vibe.  Seriously, you’ll be lost in the mood!  And the reigning champion? ‘Somebody That I Used to Know’ by Gotye – a staggering two. Seven billion views, folks!  It’s a vibe you’ll remember.  Vektor, Dinosaur Jr., and Ty Segall each take center stage, popping up twice, like vintage ghosts.  And let’s not forget the incredible guest appearances from Robert Smith and Lauren Bennett & GoonRock – a truly stellar lineup!
+
+hermes3:3b, sample 1:
+
+> Imagine yourself lost in the vibrant 2010s, where our sultry soundtrack whisks you through 99 enchanting tunes. The vibe? A heady blend of alternative and psychedelic wonders, painting tales of both fiery anger and melancholic hearts. 
+> In this symphony of sounds, "Somebody That I Used to Know" by Gotye takes center stage, its mesmerizing melody having danced to over 2.7 billion delighted steps on YouTube. 
+> Not only does it boast a stellar cast, but it also invites the likes of Vektor, Dinosaur Jr., and Ty Segall twice each, inviting you on a musical adventure with their special guest stars - Robert Smith and Lauren Bennett & GoonRock, to name a few.
+
+hermes3:3b, sample 2:
+
+> Imagine you're right in the heart of an electrifying decade journey, where 99 sizzling tracks whisk you through the alter-nation skies of alternative rock and psychedelic realms. Get ready to vibe with the melancholic beats that'll steal your heart - for 'Somebody That I Used to Know' by Gotye, a true view-counting sensation with over 2.7 billion captivating glances. Not one to miss: Vektor, Dinosaur Jr., and Ty Segall make their mark twice, while special guest appearances by Robert Smith and Lauren Bennett & GoonRock add a dash of magic to this vibrant playlist.
+
+#### Genre: Stoner & Doom
+
+gemma3:1b, sample 1:
+
+> Alright, gather ‘round, music lovers! Let’s dive into a sonic journey, a swirling vortex of sound! We’ve got a whopping 99 tracks, a glorious tapestry woven from 1992 to 2026 – a whole decade of rock!  A whopping 65% of this playlist is fueled by the righteous fury of stoner rock, pulsing with the dark undertones of doom metal and the shimmering psychedelia of the 2000s and 2010s.  
+> >
+> > The tempo’s a steady, hypnotic 123 BPM, a comfortable groove that carries you along.  It’s a consistent, mellow vibe, leaning heavily into the anger – a palpable 71% of the feeling.  Think brooding, intense, and a little bit… restless.  
+> >
+> > And speaking of iconic moments, ‘Let the Healing Begins’ by T. J. White?  That track’s got a whopping 20.5 million views – a true testament to its power!  The most-viewed artist?  That’s T. J. White, of course!  And a fantastic cameo by Dave Grohl!  Prepare for a sonic experience that’s both heavy and strangely beautiful.
+
+gemma3:1b, sample 2:
+
+> Alright, gather ‘round, music lovers, let’s dive in! We’ve got a playlist that’s a wild ride, a sonic journey through the decades – 99 tracks, from ‘92 to ‘26, with a heavy dose of stoner rock and a healthy sprinkle of doom and psychedelia. Think hazy vibes and a steady, brooding beat – averaging a comfortable 123 BPM, a timeless groove.  The mood? Mostly furious – a deep, angry 71% – but with a touch of that unsettling, melancholic beauty that only the shadows can deliver. 
+> >
+> > And speaking of shadows, ‘Let the Healing Begins’ by T. J. White?  It’s a phenomenon, folks!  Over 20.5 million views, a true classic.  And the artist, T. J. White, is a featured guest – a real star!  We’ve got Dave Grohl gracing the stage, adding a little spark to the mix.  Get ready for a playlist that’s both intense and strangely comforting!
+
+hermes3:3b, sample 1:
+
+> Imagine yourself lost in the vibrant rhythm of our sultry karaoke stage, where 99 electrifying tunes await! From the year 1992 to 2026, these tracks are all set to rock your world, with a whopping 65% of them falling under the mesmerizing realm of stoner rock. Don't miss the spellbinding vibes of doom metal and psychedelic rock either!
+> >
+> > The majority of these groovy tunes hail from the 2000s and 20-teens, keeping the tempo soaring at a splendid 123 beats per minute. But hold on tight, because they all keep you on an exciting, flat tempo rollercoaster ride! The mood here is fiery and fierce, with an impressive 71% of the tunes expressing anger. But don't worry, there's hardly any room for happiness or tenderness in this electrifying playlist!
+> >
+> > And let's not forget the chart-topping hits! 'Let the Healing Begins' by the incredible T. J. White has managed to snag an impressive 20.5 million views on YouTube. Not to be outdone, T. J. White is the most-viewed artist in our playlist. And if that's not enough, Dave Grohl even graced one of these tunes with his magical touch as a featured guest!
+> >
+> > So, grab your headphones, crank up the volume, and get ready to lose yourself in the electrifying world of this playlist!
+
+hermes3:3b, sample 2:
+
+> Imagine yourself lost in the vibrant rhythm of our sultriest playlist, where 99 sizzling tracks await! From the cosmic year of 1992 to the groovy 2026, these tunes are all about that stoner rock magic, making it the heart-throb at 65% share. Don't miss the mesmerizing doom metal and psychedelic rock vibes that join the party.
+> >
+> > The majority of these timeless tunes hail from the electrifying 2000s and 20-teens, while keeping you grooving with a steady 123 beats per minute tempo. But get ready for a rollercoaster ride - this playlist's tempo stays flat and consistent, painting a picture of an ever-changing mood. 
+> >
+> > And oh boy, the mood here is fiery hot! A whopping 71% of these tunes are all about that angry vibe, leaving little room for happy or tender moments. But who needs those when we've got the colossal hit 'Let the Healing Begins' by T. J. White, racking up an impressive 20.5 million YouTube views! 
+> >
+> > As for the most-viewed artist, T. J. White takes the cake. But hey, even Dave Grohl made a special appearance on one of these tunes, adding a touch of rockstar magic to the mix.
+
+Read this way: hermes3:3b kept the figures more reliably, but its "20-teens" stand-in and the dropped year are still errors. gemma3:1b is livelier, but it changed a figure and misattributed a guest in one sample each. Neither output should be published without a person reading it against the facts.
+
 ## Earlier sample (before artists and views were added)
 
 Facts, abridged: 99 tracks, years 2010 to 2019 (median 2013), median BPM 112 (p10 83, p90 152), tempo flat, energy falls, no clear order. Top genres: alternative rock 11%, psychedelic rock 8%, rock 8%. Moods: angry 40%, tender 24%, sad 22%, happy 13%.
