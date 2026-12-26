@@ -44,15 +44,29 @@ The popularity facts are the median count, the three most-viewed tracks and the 
 
 ## Examples for review
 
-PENDING: the two examples below are written once the view scan is complete. They are not reviewed yet.
+Both examples come from the full view scan (3,645 of 3,690 videos have a count). The text is the model's output, unedited. It is AI-generated and is not reviewed for publication.
 
 ### Decade: 2010s
 
-PENDING
+Tagline: Twenty-tens: Let's get nostalgic, baby!
+
+> The playlist includes 99 tracks spanning the 2010s, primarily in genres like alternative rock and psychedelic rock, with a notable presence of angry and sad moods. The most-viewed track is 'Somebody That I Used to Know' by Gotye, with over 2.7 billion YouTube views. Artists like Vektor, Dinosaur Jr., and Ty Segall each appear twice, and the playlist features guest appearances by artists such as Robert Smith and Lauren Bennett & GoonRock.
+
+Arc: energy falls
+
+Checked against the facts: the 99 tracks, the 2010s, the most-viewed track and its 2.7 billion views (2,761,977,394), the two-track artists and the guests are right. "Primarily in genres like alternative rock" still overstates it: the top genre is 11%. The write-up does not say that Vektor, Dinosaur Jr., Ty Segall and two others are tied at two tracks each, so "Artists like" reads as more than it is.
 
 ### Genre: Stoner & Doom
 
-PENDING
+Tagline: Let the shadows rise.
+
+> The playlist includes 99 tracks spanning from 1992 to 2026, with a strong emphasis on stoner rock (65% share) and a notable presence of doom metal and psychedelic rock. Most tracks are from the 2000s and 2010s, with a median tempo of 123 BPM and a consistent, flat tempo arc. The mood is predominantly angry (71%), with minimal happy or tender tones. The most popular track, 'Let the Healing Begins' by T. J. White, has 20.5 million YouTube views, and the most-viewed artist is T. J. White. Dave Grohl appears as a featured guest on one track.
+
+Arc: energy falls
+
+Checked against the facts: the years (1992 to 2026), stoner rock at 65%, the 123 BPM median, the flat tempo arc, the 71% angry mood and the Dave Grohl guest are right. Two things are wrong or missing:
+- The write-up does not name the artists with the most tracks (Melvins and All Them Witches, three each), which the prompt asks for.
+- The facts list "How Soon Is Now" as an artist with 13.6 million views. That is a data error: one track in the playlist has its artist and title swapped (artist "How Soon Is Now", title "Johnny Marr Live At The Crazy Face Factory"). The write-up leaves it out, but it is in the artist and popularity facts. Fixing the row needs a decision from the owner, and is not done here.
 
 ## Earlier sample (before artists and views were added)
 
