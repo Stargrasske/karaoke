@@ -139,10 +139,10 @@ returning track ids best first. A new sub-genre list is one line in `SUBGENRES`
   result, and the video is absent afterwards) is recorded as `refused:<video>` and not
   retried on every run. Such a list shows fewer tracks than the local list by exactly
   that count.
-- Visibility: generated lists are created UNLISTED (anyone with the link, not
-  searchable, not on the profile). Change it with
+- Visibility: generated lists are created PUBLIC. Change it with
   `KARAOKE_SMART_PLAYLIST_VISIBILITY=PRIVATE|UNLISTED|PUBLIC`; an unknown value falls
-  back to PRIVATE. Existing lists are switched on the next `make smart-playlists`
+  back to PRIVATE. The default is set in code and in
+  `~/.config/environment.d/51-karaoke-smart-visibility.conf`. Existing lists are switched on the next `make smart-playlists`
   when their current privacy differs. Only the generated Genre, Smart and Decade
   lists are touched; DJ lists keep their own PRIVATE creation path.
 - Share link: `https://www.youtube.com/playlist?list=<id>` (same ID as the

@@ -68,7 +68,7 @@ def test_push_creates_a_missing_playlist():
     assert pid == "PLnew"
     yt.create_playlist.assert_called_once_with(
         "Smart: Test", description="desc", video_ids=["vid00000001", "vid00000002"],
-        privacy_status="UNLISTED")
+        privacy_status="PUBLIC")
 
 
 def test_push_replaces_contents_in_place():
@@ -466,23 +466,23 @@ def test_refused_video_does_not_churn_the_list_on_the_next_run():
     yt.add_playlist_items.assert_not_called()
 
 
-def test_new_playlist_is_created_unlisted_by_default(monkeypatch):
+def test_new_playlist_is_created_public_by_default(monkeypatch):
     monkeypatch.delenv("KARAOKE_SMART_PLAYLIST_VISIBILITY", raising=False)
     yt = MagicMock()
     yt.create_playlist.return_value = "PLnew"
     rule = sp.Rule("Smart: Test", "desc", lambda c, o: [])
     assert sp.push_ytmusic(rule, [_row(1, "A")], yt, existing={}) == "PLnew"
-    assert yt.create_playlist.call_args.kwargs["privacy_status"] == "UNLISTED"
+    assert yt.create_playlist.call_args.kwargs["privacy_status"] == "PUBLIC"
 
 
-def test_existing_private_playlist_is_made_unlisted_without_touching_tracks(monkeypatch):
+def test_existing_private_playlist_is_made_public_without_touching_tracks(monkeypatch):
     monkeypatch.delenv("KARAOKE_SMART_PLAYLIST_VISIBILITY", raising=False)
     yt = MagicMock()
     yt.get_playlist.return_value = {"privacy": "PRIVATE", "tracks": [
         {"videoId": "vid00000001", "setVideoId": "s1"}]}
     rule = sp.Rule("Smart: Test", "desc", lambda c, o: [])
     sp.push_ytmusic(rule, [_row(1, "A")], yt, existing={"smart: test": "PLold"})
-    yt.set_playlist_privacy.assert_called_once_with("PLold", "UNLISTED")
+    yt.set_playlist_privacy.assert_called_once_with("PLold", "PUBLIC")
     yt.remove_playlist_items.assert_not_called()
     yt.add_playlist_items.assert_not_called()
 
@@ -490,7 +490,7 @@ def test_existing_private_playlist_is_made_unlisted_without_touching_tracks(monk
 def test_playlist_already_at_the_right_visibility_is_left_alone(monkeypatch):
     monkeypatch.delenv("KARAOKE_SMART_PLAYLIST_VISIBILITY", raising=False)
     yt = MagicMock()
-    yt.get_playlist.return_value = {"privacy": "UNLISTED", "tracks": [
+    yt.get_playlist.return_value = {"privacy": "PUBLIC", "tracks": [
         {"videoId": "vid00000001", "setVideoId": "s1"}]}
     rule = sp.Rule("Smart: Test", "desc", lambda c, o: [])
     sp.push_ytmusic(rule, [_row(1, "A")], yt, existing={"smart: test": "PLold"})

@@ -995,11 +995,11 @@ def save_local(rule: Rule, rows: list[dict[str, Any]], conn, url: str = "") -> s
 def _visibility() -> str:
     """Who can see the generated playlists on YouTube Music.
 
-    UNLISTED by default: anyone with the link can open it, it is not searchable and not
-    on the profile. Set KARAOKE_SMART_PLAYLIST_VISIBILITY to PRIVATE or PUBLIC to change
-    it. An unknown value falls back to PRIVATE, the safe side.
+    PUBLIC by default: the lists are shared on YouTube Music. Set
+    KARAOKE_SMART_PLAYLIST_VISIBILITY to PRIVATE or UNLISTED to change it. An unknown
+    value falls back to PRIVATE, the safe side.
     """
-    value = os.environ.get("KARAOKE_SMART_PLAYLIST_VISIBILITY", "UNLISTED").strip().upper()
+    value = os.environ.get("KARAOKE_SMART_PLAYLIST_VISIBILITY", "PUBLIC").strip().upper()
     if value not in ("PRIVATE", "UNLISTED", "PUBLIC"):
         log.warning("smart playlists: unknown visibility %r; using PRIVATE", value)
         return "PRIVATE"
