@@ -130,5 +130,27 @@ name starting `Genre: `, `Smart: ` or `Decade: `, a description, and a selector
 returning track ids best first. A new sub-genre list is one line in `SUBGENRES`
 (label plus the tags to match). Shaping, rotation and syncing are shared.
 
+## YouTube Music sync and visibility
+
+- Every item the sync adds is recorded in `yt_playlist_items` (the setVideoId and the
+  video ID it asked for). Later runs match those items by that record, so YouTube
+  swapping in a canonical upload does not make a track look wrong and cause churn.
+- A wanted video that YouTube accepts but does not add (it answers success with no
+  result, and the video is absent afterwards) is recorded as `refused:<video>` and not
+  retried on every run. Such a list shows fewer tracks than the local list by exactly
+  that count.
+- Visibility: generated lists are created UNLISTED (anyone with the link, not
+  searchable, not on the profile). Change it with
+  `KARAOKE_SMART_PLAYLIST_VISIBILITY=PRIVATE|UNLISTED|PUBLIC`; an unknown value falls
+  back to PRIVATE. Existing lists are switched on the next `make smart-playlists`
+  when their current privacy differs. Only the generated Genre, Smart and Decade
+  lists are touched; DJ lists keep their own PRIVATE creation path.
+- Share link: `https://www.youtube.com/playlist?list=<id>` (same ID as the
+  `music.youtube.com` link).
+- **Pending:** setting a list to UNLISTED or PUBLIC needs YouTube account verification
+  to be approved. Until then YouTube refuses the change (`STATUS_FAILED`, and writes
+  return a `PAfeature_enablement` prompt). The review usually takes about 24 hours and
+  can be checked in the Google account. A refused change is logged and the track sync
+  still runs. Retry with `make smart-playlists` once the verification is approved.
 What a list is like (sort, arcs, genres, moods) and the AI tagline and description:
 [Playlist analysis](concepts/playlist-analysis.md).

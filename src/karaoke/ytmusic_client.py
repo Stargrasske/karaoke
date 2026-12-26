@@ -281,6 +281,19 @@ class YTMusicClient:
             })
         return items
 
+    def set_playlist_privacy(self, playlist_id: str, privacy_status: str) -> None:
+        """Change who can see a playlist (PRIVATE, UNLISTED or PUBLIC). Tracks are untouched."""
+        self.require_auth()
+        try:
+            res = self.api.edit_playlist(playlist_id, privacyStatus=privacy_status)
+        except Exception as exc:
+            log.error("Failed to set privacy of playlist %s to %s: %s", playlist_id, privacy_status, exc)
+            raise YTMusicError(f"Failed to set playlist privacy: {exc}") from exc
+        status = res.get("status") if isinstance(res, dict) else res
+        if status != "STATUS_SUCCEEDED":
+            # ytmusicapi reports a refused edit as a status string, not an exception.
+            raise YTMusicError(f"YouTube Music refused the privacy change of {playlist_id}: {status}")
+
     def create_playlist(
         self,
         title: str,

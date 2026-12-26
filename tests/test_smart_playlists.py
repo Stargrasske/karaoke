@@ -67,7 +67,8 @@ def test_push_creates_a_missing_playlist():
     pid = sp.push_ytmusic(rule, [_row(1, "A"), _row(2, "B")], yt, existing={})
     assert pid == "PLnew"
     yt.create_playlist.assert_called_once_with(
-        "Smart: Test", description="desc", video_ids=["vid00000001", "vid00000002"])
+        "Smart: Test", description="desc", video_ids=["vid00000001", "vid00000002"],
+        privacy_status="UNLISTED")
 
 
 def test_push_replaces_contents_in_place():
@@ -82,7 +83,7 @@ def test_push_replaces_contents_in_place():
     yt.create_playlist.assert_not_called()
     yt.remove_playlist_items.assert_called_once_with(
         "PLold", [{"videoId": "old00000009", "setVideoId": "s9"}])
-    yt.add_playlist_items.assert_called_once_with("PLold", ["vid00000002"])
+    yt.add_playlist_items.assert_called_once_with("PLold", ["vid00000002"], duplicates=True)
 
 
 def test_save_local_keeps_a_known_youtube_link(monkeypatch):
@@ -292,10 +293,245 @@ def test_push_ytmusic_reorders_when_playlist_rotates():
     pid = sp.push_ytmusic(rule, [_row(2, "B"), _row(1, "A")], yt,
                           existing={"smart: test": "PLold"})
     assert pid == "PLold"
-    # Track 1 ahead of track 2 is removed so track 2 becomes #1, then track 1 is re-appended at the end.
+    # Nothing stays in place before the rotated opener, so the tail is re-appended in order.
+    yt.remove_playlist_items.assert_called_once_with("PLold", [
+        {"videoId": "vid00000002", "setVideoId": "s2"},
+        {"videoId": "vid00000001", "setVideoId": "s1"}])
+    yt.add_playlist_items.assert_called_once_with(
+        "PLold", ["vid00000002", "vid00000001"], duplicates=True)
+
+
+def test_push_one_missing_song_does_not_drop_the_rest():
+    # Wanted A, X, B, C; X is not on YouTube yet. The old matcher stopped at X and
+    # removed B and C too. Only the tail from X is re-appended.
+    yt = MagicMock()
+    yt.get_playlist.return_value = {"tracks": [
+        {"videoId": "canon0000001", "setVideoId": "s1", "title": "Song 1", "artists": [{"name": "A"}]},
+        {"videoId": "canon0000002", "setVideoId": "s2", "title": "Song 2", "artists": [{"name": "B"}]},
+        {"videoId": "canon0000003", "setVideoId": "s3", "title": "Song 3", "artists": [{"name": "C"}]}]}
+    rule = sp.Rule("Smart: Test", "desc", lambda c, o: [])
+    sp.push_ytmusic(rule, [_row(1, "A"), _row(9, "X"), _row(2, "B"), _row(3, "C")], yt,
+                    existing={"smart: test": "PLold"})
+    yt.remove_playlist_items.assert_called_once_with("PLold", [
+        {"videoId": "canon0000002", "setVideoId": "s2"},
+        {"videoId": "canon0000003", "setVideoId": "s3"}])
+    yt.add_playlist_items.assert_called_once_with(
+        "PLold", ["vid00000009", "vid00000002", "vid00000003"], duplicates=True)
+
+
+def test_push_matches_an_act_with_a_bracketed_alias():
+    yt = MagicMock()
+    yt.get_playlist.return_value = {"tracks": [
+        {"videoId": "canon0000001", "setVideoId": "s1", "title": "Too Old To Die Young",
+         "artists": [{"name": "Brother Dege (AKA Dege Legg)"}]}]}
+    rule = sp.Rule("Smart: Test", "desc", lambda c, o: [])
+    sp.push_ytmusic(rule, [_row(1, "Brother Dege", "Too Old To Die Young")], yt,
+                    existing={"smart: test": "PLold"})
+    yt.remove_playlist_items.assert_not_called()
+    yt.add_playlist_items.assert_not_called()
+
+
+def test_push_keeps_the_canonical_video_of_the_same_song():
+    # YouTube holds another video ID for the same song (and the artist is credited
+    # as "B & C"): nothing is wanted removed or re-added, so repeat runs are quiet.
+    yt = MagicMock()
+    yt.get_playlist.return_value = {"tracks": [
+        {"videoId": "canon0000001", "setVideoId": "s1", "title": "Song 1",
+         "artists": [{"name": "A"}]},
+        {"videoId": "canon0000002", "setVideoId": "s2", "title": "Song 2 (Original Mix)",
+         "artists": [{"name": "B & C"}]}]}
+    rule = sp.Rule("Smart: Test", "desc", lambda c, o: [])
+    sp.push_ytmusic(rule, [_row(1, "A"), _row(2, "B")], yt, existing={"smart: test": "PLold"})
+    yt.remove_playlist_items.assert_not_called()
+    yt.add_playlist_items.assert_not_called()
+
+
+def test_push_removes_a_real_stale_track_between_canonical_matches():
+    yt = MagicMock()
+    yt.get_playlist.return_value = {"tracks": [
+        {"videoId": "canon0000001", "setVideoId": "s1", "title": "Song 1", "artists": [{"name": "A"}]},
+        {"videoId": "other0000009", "setVideoId": "s9", "title": "Other", "artists": [{"name": "Z"}]},
+        {"videoId": "canon0000002", "setVideoId": "s2", "title": "Song 2", "artists": [{"name": "B"}]}]}
+    rule = sp.Rule("Smart: Test", "desc", lambda c, o: [])
+    sp.push_ytmusic(rule, [_row(1, "A"), _row(2, "B")], yt, existing={"smart: test": "PLold"})
+    yt.remove_playlist_items.assert_called_once_with(
+        "PLold", [{"videoId": "other0000009", "setVideoId": "s9"}])
+    yt.add_playlist_items.assert_not_called()
+
+
+def test_push_an_exact_video_keeps_its_slot_over_an_earlier_upload_of_the_same_song():
+    # An earlier, wrong upload of the same song must not take the wanted slot away
+    # from the exact video that is wanted: only the wrong upload goes.
+    yt = MagicMock()
+    yt.get_playlist.return_value = {"tracks": [
+        {"videoId": "wrong0000009", "setVideoId": "s9", "title": "Song 1",
+         "artists": [{"name": "A"}]},
+        {"videoId": "vid00000001", "setVideoId": "s1", "title": "Song 1",
+         "artists": [{"name": "A"}]}]}
+    rule = sp.Rule("Smart: Test", "desc", lambda c, o: [])
+    sp.push_ytmusic(rule, [_row(1, "A")], yt, existing={"smart: test": "PLold"})
+    yt.remove_playlist_items.assert_called_once_with(
+        "PLold", [{"videoId": "wrong0000009", "setVideoId": "s9"}])
+    yt.add_playlist_items.assert_not_called()
+
+
+def test_recorded_item_keeps_its_slot_when_youtube_swaps_the_video():
+    # We added vid00000001. YouTube now shows a different upload under another title;
+    # the recorded intent still matches, so nothing is edited.
+    yt = MagicMock()
+    yt.get_playlist.return_value = {"tracks": [
+        {"videoId": "canon0000001", "setVideoId": "s1", "title": "Something Else",
+         "artists": [{"name": "Z"}]}]}
+    rule = sp.Rule("Smart: Test", "desc", lambda c, o: [])
+    items = {"s1": "vid00000001"}
+    sp.push_ytmusic(rule, [_row(1, "A")], yt, existing={"smart: test": "PLold"}, items=items)
+    yt.remove_playlist_items.assert_not_called()
+    yt.add_playlist_items.assert_not_called()
+    assert items == {"s1": "vid00000001"}
+
+
+def test_recorded_item_whose_song_is_no_longer_wanted_is_removed():
+    yt = MagicMock()
+    yt.get_playlist.return_value = {"tracks": [
+        {"videoId": "vid00000001", "setVideoId": "s1"}]}
+    rule = sp.Rule("Smart: Test", "desc", lambda c, o: [])
+    items = {"s1": "old00000009"}     # we asked for a video that is not wanted any more
+    sp.push_ytmusic(rule, [_row(1, "A"), _row(2, "B")], yt,
+                    existing={"smart: test": "PLold"}, items=items)
     yt.remove_playlist_items.assert_called_once_with(
         "PLold", [{"videoId": "vid00000001", "setVideoId": "s1"}])
-    yt.add_playlist_items.assert_called_once_with("PLold", ["vid00000001"])
+
+
+def test_additions_are_recorded_by_their_set_video_id():
+    yt = MagicMock()
+    yt.get_playlist.return_value = {"tracks": []}
+    yt.add_playlist_items.return_value = {"playlistEditResults": [
+        {"videoId": "vid00000001", "setVideoId": "n1"},
+        {"videoId": "vid00000002", "setVideoId": "n2"}]}
+    rule = sp.Rule("Smart: Test", "desc", lambda c, o: [])
+    items = {}
+    sp.push_ytmusic(rule, [_row(1, "A"), _row(2, "B")], yt,
+                    existing={"smart: test": "PLold"}, items=items)
+    assert items == {"n1": "vid00000001", "n2": "vid00000002"}
+
+
+def test_unconfirmed_additions_absent_afterwards_are_remembered_as_refused():
+    # 2 sent, only the first confirmed. The playlist afterwards shows the first video,
+    # not the second: the second is a refusal, recorded so it is not retried every run.
+    yt = MagicMock()
+    yt.get_playlist.side_effect = [
+        {"tracks": []},
+        {"tracks": [{"videoId": "vid00000001", "setVideoId": "n1"}]}]
+    yt.add_playlist_items.return_value = {"playlistEditResults": [
+        {"videoId": "vid00000001", "setVideoId": "n1"}]}
+    rule = sp.Rule("Smart: Test", "desc", lambda c, o: [])
+    items = {}
+    sp.push_ytmusic(rule, [_row(1, "A"), _row(2, "B")], yt,
+                    existing={"smart: test": "PLold"}, items=items)
+    assert items == {"n1": "vid00000001", "refused:vid00000002": "vid00000002"}
+
+
+def test_confirmed_additions_align_past_a_missing_result():
+    # Sent 1, 2, 3; YouTube confirms 1 and 3 only. Result 3 must not be mistaken for 2.
+    assert sp._added_slots({"playlistEditResults": [
+        {"videoId": "vid00000001", "setVideoId": "n1"},
+        {"videoId": "vid00000003", "setVideoId": "n3"}]},
+        ["vid00000001", "vid00000002", "vid00000003"]) == {"n1": "vid00000001", "n3": "vid00000003"}
+
+
+def test_video_youtube_accepts_but_does_not_add_is_remembered_not_retried():
+    # YouTube answers STATUS_SUCCEEDED with no result for vid00000002 and it is not on
+    # the playlist afterwards: it is recorded as refused, not re-added every run.
+    yt = MagicMock()
+    yt.get_playlist.side_effect = [
+        {"tracks": [{"videoId": "vid00000001", "setVideoId": "s1"}]},
+        {"tracks": [{"videoId": "vid00000001", "setVideoId": "s1"}]}]
+    yt.add_playlist_items.return_value = {"status": "STATUS_SUCCEEDED", "playlistEditResults": []}
+    rule = sp.Rule("Smart: Test", "desc", lambda c, o: [])
+    items = {"s1": "vid00000001"}
+    sp.push_ytmusic(rule, [_row(1, "A"), _row(2, "B")], yt,
+                    existing={"smart: test": "PLold"}, items=items)
+    yt.add_playlist_items.assert_called_once_with("PLold", ["vid00000002"], duplicates=True)
+    assert items == {"s1": "vid00000001", "refused:vid00000002": "vid00000002"}
+
+
+def test_refused_video_does_not_churn_the_list_on_the_next_run():
+    yt = MagicMock()
+    yt.get_playlist.return_value = {"tracks": [{"videoId": "vid00000001", "setVideoId": "s1"}]}
+    rule = sp.Rule("Smart: Test", "desc", lambda c, o: [])
+    items = {"s1": "vid00000001", "refused:vid00000002": "vid00000002"}
+    sp.push_ytmusic(rule, [_row(1, "A"), _row(2, "B")], yt,
+                    existing={"smart: test": "PLold"}, items=items)
+    yt.remove_playlist_items.assert_not_called()
+    yt.add_playlist_items.assert_not_called()
+
+
+def test_new_playlist_is_created_unlisted_by_default(monkeypatch):
+    monkeypatch.delenv("KARAOKE_SMART_PLAYLIST_VISIBILITY", raising=False)
+    yt = MagicMock()
+    yt.create_playlist.return_value = "PLnew"
+    rule = sp.Rule("Smart: Test", "desc", lambda c, o: [])
+    assert sp.push_ytmusic(rule, [_row(1, "A")], yt, existing={}) == "PLnew"
+    assert yt.create_playlist.call_args.kwargs["privacy_status"] == "UNLISTED"
+
+
+def test_existing_private_playlist_is_made_unlisted_without_touching_tracks(monkeypatch):
+    monkeypatch.delenv("KARAOKE_SMART_PLAYLIST_VISIBILITY", raising=False)
+    yt = MagicMock()
+    yt.get_playlist.return_value = {"privacy": "PRIVATE", "tracks": [
+        {"videoId": "vid00000001", "setVideoId": "s1"}]}
+    rule = sp.Rule("Smart: Test", "desc", lambda c, o: [])
+    sp.push_ytmusic(rule, [_row(1, "A")], yt, existing={"smart: test": "PLold"})
+    yt.set_playlist_privacy.assert_called_once_with("PLold", "UNLISTED")
+    yt.remove_playlist_items.assert_not_called()
+    yt.add_playlist_items.assert_not_called()
+
+
+def test_playlist_already_at_the_right_visibility_is_left_alone(monkeypatch):
+    monkeypatch.delenv("KARAOKE_SMART_PLAYLIST_VISIBILITY", raising=False)
+    yt = MagicMock()
+    yt.get_playlist.return_value = {"privacy": "UNLISTED", "tracks": [
+        {"videoId": "vid00000001", "setVideoId": "s1"}]}
+    rule = sp.Rule("Smart: Test", "desc", lambda c, o: [])
+    sp.push_ytmusic(rule, [_row(1, "A")], yt, existing={"smart: test": "PLold"})
+    yt.set_playlist_privacy.assert_not_called()
+
+
+def test_visibility_can_be_set_and_unknown_values_fall_back_to_private(monkeypatch):
+    monkeypatch.setenv("KARAOKE_SMART_PLAYLIST_VISIBILITY", "public")
+    assert sp._visibility() == "PUBLIC"
+    monkeypatch.setenv("KARAOKE_SMART_PLAYLIST_VISIBILITY", "nonsense")
+    assert sp._visibility() == "PRIVATE"
+
+
+def test_refused_visibility_change_does_not_stop_the_track_sync(monkeypatch):
+    monkeypatch.delenv("KARAOKE_SMART_PLAYLIST_VISIBILITY", raising=False)
+    yt = MagicMock()
+    yt.get_playlist.return_value = {"privacy": "PRIVATE", "tracks": [
+        {"videoId": "vid00000001", "setVideoId": "s1"},
+        {"videoId": "old00000009", "setVideoId": "s9"}]}
+    yt.set_playlist_privacy.side_effect = RuntimeError("refused")
+    rule = sp.Rule("Smart: Test", "desc", lambda c, o: [])
+    sp.push_ytmusic(rule, [_row(1, "A"), _row(2, "B")], yt, existing={"smart: test": "PLold"})
+    yt.remove_playlist_items.assert_called_once()
+    yt.add_playlist_items.assert_called_once()
+
+
+def test_recorded_hot_tuna_style_row_is_not_churned():
+    # The row whose artist and title were swapped: its song identity never matches
+    # YouTube's item, but the recorded intent does, so it is not removed and re-added.
+    yt = MagicMock()
+    yt.get_playlist.return_value = {"tracks": [
+        {"videoId": "vid00000001", "setVideoId": "s1", "title": "Hesitation Blues (Remastered)",
+         "artists": [{"name": "Hot Tuna"}]},
+        {"videoId": "vid00000002", "setVideoId": "s2", "title": "Other",
+         "artists": [{"name": "Other"}]}]}
+    rule = sp.Rule("Smart: Test", "desc", lambda c, o: [])
+    items = {"s1": "vid00000001", "s2": "vid00000002"}
+    sp.push_ytmusic(rule, [_row(1, "Hot tuna", "hesitation blues"), _row(2, "Other")], yt,
+                    existing={"smart: test": "PLold"}, items=items)
+    yt.remove_playlist_items.assert_not_called()
+    yt.add_playlist_items.assert_not_called()
 
 
 def test_subgenre_ids_combines_opensearch_and_postgres():

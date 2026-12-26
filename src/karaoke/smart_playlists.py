@@ -43,6 +43,7 @@ Nothing here deletes a playlist.
 from __future__ import annotations
 
 import argparse
+import os
 import re
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
@@ -991,44 +992,239 @@ def save_local(rule: Rule, rows: list[dict[str, Any]], conn, url: str = "") -> s
     return pid
 
 
-def push_ytmusic(rule: Rule, rows: list[dict[str, Any]], yt, existing: dict[str, str]) -> str:
+def _visibility() -> str:
+    """Who can see the generated playlists on YouTube Music.
+
+    UNLISTED by default: anyone with the link can open it, it is not searchable and not
+    on the profile. Set KARAOKE_SMART_PLAYLIST_VISIBILITY to PRIVATE or PUBLIC to change
+    it. An unknown value falls back to PRIVATE, the safe side.
+    """
+    value = os.environ.get("KARAOKE_SMART_PLAYLIST_VISIBILITY", "UNLISTED").strip().upper()
+    if value not in ("PRIVATE", "UNLISTED", "PUBLIC"):
+        log.warning("smart playlists: unknown visibility %r; using PRIVATE", value)
+        return "PRIVATE"
+    return value
+
+
+def push_ytmusic(rule: Rule, rows: list[dict[str, Any]], yt, existing: dict[str, str],
+                 items: Optional[dict[str, str]] = None) -> str:
     """Make the YouTube Music playlist of this name hold these songs in order.
 
     Reuses a playlist with the same title (its id and links survive):
     keeps the longest leading subsequence already in ``rows`` order, removes
     stale or rotated-down items before it, and appends the rest in ``rows``
     order so a rotated opener actually moves to the top on YouTube Music too.
+
+    ``items`` maps setVideoId -> the video ID we asked for, for every item this
+    sync added. A recorded item is matched by that intent, so YouTube swapping in
+    a canonical upload never makes it look wrong. It is updated in place to the
+    playlist's state after this call; the caller persists it.
     """
     from .ytmusic_playlist import extract_video_id
 
-    vids = [v for v in (extract_video_id(r["url"]) for r in rows) if v]
+    targets = [(v, _song_identity(r.get("artist"), r.get("title")))
+               for r in rows if (v := extract_video_id(r["url"]))]
+    vids = [v for v, _ in targets]
     pid = existing.get(rule.name.strip().lower())
     if not pid:
-        return yt.create_playlist(rule.name, description=rule.description, video_ids=vids)
-    current = (yt.get_playlist(pid, limit=500) or {}).get("tracks") or []
-    wanted = set(vids)
-    # Match the longest prefix of `vids` that already appears in order inside `current`.
-    vid_idx = 0
-    kept_set_ids: set[str] = set()
-    kept_vids: set[str] = set()
-    for t in current:
-        v = t.get("videoId")
-        sv = t.get("setVideoId")
+        pid = yt.create_playlist(rule.name, description=rule.description, video_ids=vids,
+                                 privacy_status=_visibility())
+        if items is not None:
+            # Created in ``rows`` order, so an item's position is its slot.
+            created = (yt.get_playlist(pid, limit=500) or {}).get("tracks") or []
+            items.clear()
+            if len(created) == len(vids):
+                items.update({t["setVideoId"]: v for t, v in zip(created, vids) if t.get("setVideoId")})
+        return pid
+    info = yt.get_playlist(pid, limit=500) or {}
+    current = info.get("tracks") or []
+    # Visibility only: the tracks are not touched, so this never causes churn. A refused
+    # visibility change is logged and the tracks are still synced.
+    if info.get("privacy") and info["privacy"] != _visibility():
+        try:
+            yt.set_playlist_privacy(pid, _visibility())
+        except Exception as exc:
+            log.warning("smart playlists: could not set %s to %s: %s; tracks still synced",
+                        rule.name, _visibility(), exc)
+    intents = items if items is not None else {}
+
+    # A playlist item matches a wanted song by video ID or by song identity: YouTube
+    # swaps an added video for the canonical upload of the same song, so the ID alone
+    # never matches again. Items are walked in playlist order and kept only while
+    # the wanted index keeps rising; anything else is stale.
+    by_vid: dict[str, list[int]] = {}
+    by_ident: dict[tuple[str, str], list[int]] = {}
+    for i, (v, ident) in enumerate(targets):
+        by_vid.setdefault(v, []).append(i)
+        if ident is not None:
+            by_ident.setdefault(ident, []).append(i)
+    # An exact video-ID match reserves its wanted slot first. Otherwise an earlier
+    # item with the same song (another upload, or a wrong one) would take the slot,
+    # and the right item would look like a duplicate.
+    vid_owner: dict[int, int] = {}
+    for pos, t in enumerate(current):
+        for i in by_vid.get(t.get("videoId"), []):
+            vid_owner.setdefault(i, pos)
+    # One wanted slot per item: its own video ID if it has one, else the first slot
+    # of the same song that no exact match has reserved. Then keep the longest run
+    # of items whose slots rise in playlist order; the rest are stale. One early
+    # wrong match can no longer cut off every item after it.
+    choice: list[Optional[int]] = []
+    taken: dict[str, int] = {}
+    for pos, t in enumerate(current):
+        v, sv = t.get("videoId"), t.get("setVideoId")
         if not v or not sv:
+            choice.append(None)
             continue
-        if vid_idx < len(vids) and v == vids[vid_idx]:
-            kept_set_ids.add(sv)
-            kept_vids.add(v)
-            vid_idx += 1
-    stale = [{"videoId": t["videoId"], "setVideoId": t["setVideoId"]} for t in current
-             if t.get("videoId") and t.get("setVideoId")
-             and (t["videoId"] not in wanted or t["setVideoId"] not in kept_set_ids)]
+        if sv in intents:
+            # An item we added: its slot is the video we asked for, whatever YouTube
+            # shows now. Duplicate wanted videos take their slots in playlist order.
+            want = intents[sv]
+            slots = by_vid.get(want, [])
+            k = taken.get(want, 0)
+            taken[want] = k + 1
+            choice.append(slots[k] if k < len(slots) else None)
+            continue
+        own = [i for i in by_vid.get(v, []) if vid_owner.get(i) == pos]
+        ident = _remote_identity(t)
+        same_song = sorted(i for i in by_ident.get(ident, []) if vid_owner.get(i, pos) == pos) if ident else []
+        cands = own + [i for i in same_song if i not in own]
+        choice.append(cands[0] if cands else None)
+    chain = _longest_rising([(pos, c) for pos, c in enumerate(choice) if c is not None])
+    kept_pos = {pos for pos, _ in chain}
+    used: set[int] = {c for _, c in chain}
+    keep: list[tuple[int, dict[str, Any]]] = [(c, current[pos]) for pos, c in chain]
+    stale: list[dict[str, str]] = [
+        {"videoId": t["videoId"], "setVideoId": t["setVideoId"]}
+        for pos, t in enumerate(current)
+        if t.get("videoId") and t.get("setVideoId") and pos not in kept_pos]
+
+    # From the first wanted song that is not in place, the tail is re-appended in
+    # order, so a rotated or re-ordered list ends up in the wanted order. A list
+    # already in order has no missing song and gets no edits at all.
+    refused = {i for i, (v, _) in enumerate(targets) if f"refused:{v}" in intents}
+    missing = [i for i in range(len(targets)) if i not in used and i not in refused]
+    readd: list[str] = []
+    if missing:
+        first = missing[0]
+        for j, t in keep:
+            if j > first:
+                stale.append({"videoId": t["videoId"], "setVideoId": t["setVideoId"]})
+        in_place = {j for j, _ in keep if j < first}
+        readd = [targets[i][0] for i in range(first, len(targets))
+                 if i not in in_place and i not in refused]
     if stale:
         yt.remove_playlist_items(pid, stale)
-    missing = [v for v in vids if v not in kept_vids]
-    if missing:
-        yt.add_playlist_items(pid, missing)
+    added: Any = None
+    if readd:
+        # duplicates=True: two wanted songs can resolve to one YouTube video; with the
+        # default, YouTube drops the second and it would look missing on every run.
+        added = yt.add_playlist_items(pid, readd, duplicates=True)
+    if items is not None:
+        gone = {s["setVideoId"] for s in stale}
+        state = {t["setVideoId"]: targets[j][0] for j, t in keep if t["setVideoId"] not in gone}
+        confirmed = _added_slots(added, readd)
+        state.update(confirmed)
+        if readd:
+            pending = [(v, ident) for v, ident in targets
+                       if v in set(readd) and v not in set(confirmed.values())]
+            state.update(_refusals(yt, pid, pending))
+        wanted = set(vids)
+        state.update({k: v for k, v in intents.items() if k.startswith("refused:") and v in wanted})
+        items.clear()
+        items.update(state)
     return pid
+
+
+def _refusals(yt, pid: str, pending: list[tuple[str, Optional[tuple[str, str]]]]) -> dict[str, str]:
+    """Wanted videos YouTube Music accepted but did not add (it can refuse one silently).
+
+    Checked against the playlist after the add, by video ID or by song. Remembered as
+    ``refused:<video>`` so the list is not rewritten for them on every run; a refusal
+    that is a request error is raised, not recorded.
+    """
+    if not pending:
+        return {}
+    after = (yt.get_playlist(pid, limit=500) or {}).get("tracks") or []
+    present_ids = {t.get("videoId") for t in after}
+    present_songs = {_remote_identity(t) for t in after}
+    out: dict[str, str] = {}
+    for v, ident in pending:
+        if v not in present_ids and (ident is None or ident not in present_songs):
+            out[f"refused:{v}"] = v
+            log.warning("smart playlists: YouTube Music accepted but did not add %s; "
+                        "it is remembered and not retried", v)
+    return out
+
+
+def _added_slots(response: Any, sent: list[str]) -> dict[str, str]:
+    """setVideoId -> video ID for the additions YouTube Music confirmed.
+
+    Each result is matched to the next sent video it names, in order. A sent video
+    with no matching result is simply not recorded; it falls back to the matching
+    by video ID and song identity on the next run.
+    """
+    results: list[dict[str, Any]] = []
+    if isinstance(response, dict):
+        results += response.get("playlistEditResults") or []
+        for chunk in response.get("chunks") or []:
+            if isinstance(chunk, dict):
+                results += chunk.get("playlistEditResults") or []
+    out: dict[str, str] = {}
+    k = 0
+    for r in results:
+        vid, sv = r.get("videoId"), r.get("setVideoId")
+        j = next((i for i in range(k, len(sent)) if sent[i] == vid), None)
+        if j is None or not sv:
+            continue
+        out[sv] = vid
+        k = j + 1
+    if len(out) < len(sent):
+        log.warning("smart playlists: %d of %d additions recorded; the rest match on the next run",
+                    len(out), len(sent))
+    return out
+
+
+def _longest_rising(pairs: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The longest run of (position, slot) pairs whose slots rise with position."""
+    best: list[int] = [1] * len(pairs)
+    prev: list[int] = [-1] * len(pairs)
+    for i, (_, s) in enumerate(pairs):
+        for k in range(i):
+            if pairs[k][1] < s and best[k] + 1 > best[i]:
+                best[i], prev[i] = best[k] + 1, k
+    if not pairs:
+        return []
+    i = max(range(len(pairs)), key=lambda k: best[k])
+    out: list[tuple[int, int]] = []
+    while i != -1:
+        out.append(pairs[i])
+        i = prev[i]
+    return out[::-1]
+
+
+def _act(name: Any) -> str:
+    """The act of a credit, without a bracketed alias: "Brother Dege (AKA Dege Legg)"."""
+    from .dj_suggest import artist_key
+
+    return artist_key(re.sub(r"\s*\([^)]*\)", "", str(name or "")))
+
+
+def _song_identity(artist: Any, title: Any) -> Optional[tuple[str, str]]:
+    """Act and song of a local row, the same way a YouTube item is read back."""
+    if not title:
+        return None
+    return _act(artist), song_key(str(title))
+
+
+def _remote_identity(item: dict[str, Any]) -> Optional[tuple[str, str]]:
+    """Act and song of a YouTube Music playlist item, or None without a title."""
+    title = item.get("title")
+    if not title:
+        return None
+    artists = item.get("artists") or []
+    name = artists[0].get("name") if artists and isinstance(artists[0], dict) else ""
+    return _act(name), song_key(str(title))
 
 
 def refresh(*, push: bool = False, only: Optional[list[str]] = None,
@@ -1060,7 +1256,10 @@ def refresh(*, push: bool = False, only: Optional[list[str]] = None,
                 url = ""
                 if push:
                     try:
-                        ytid = push_ytmusic(rule, rows, yt, existing)
+                        pid0 = existing.get(rule.name.strip().lower())
+                        items = localcache.get_yt_playlist_items(pid0, conn=c) if pid0 else {}
+                        ytid = push_ytmusic(rule, rows, yt, existing, items=items)
+                        localcache.save_yt_playlist_items(ytid, items, conn=c)
                         url = f"https://music.youtube.com/playlist?list={ytid}"
                         summary["ytmusic"] = ytid
                     except Exception as exc:

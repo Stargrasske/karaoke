@@ -2674,6 +2674,59 @@ def save_playlist(
             c.close()
 
 
+def ensure_yt_playlist_items_schema(conn: Connection) -> None:
+    """Table of the YouTube Music items a smart playlist sync added (see smart_playlists)."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS yt_playlist_items (
+            yt_playlist_id TEXT NOT NULL,
+            set_video_id   TEXT NOT NULL,
+            video_id       TEXT NOT NULL,
+            PRIMARY KEY (yt_playlist_id, set_video_id)
+        )
+        """
+    )
+
+
+def get_yt_playlist_items(yt_playlist_id: str, conn: Optional[Connection] = None) -> dict[str, str]:
+    """setVideoId -> the video ID we asked YouTube Music for, for one synced playlist."""
+    if not yt_playlist_id:
+        return {}
+    own = conn is None
+    c = conn or connect()
+    try:
+        ensure_yt_playlist_items_schema(c)
+        rows = c.execute(
+            "SELECT set_video_id, video_id FROM yt_playlist_items WHERE yt_playlist_id = %s",
+            (yt_playlist_id,),
+        ).fetchall()
+        return {r["set_video_id"]: r["video_id"] for r in rows}
+    finally:
+        if own:
+            c.close()
+
+
+def save_yt_playlist_items(yt_playlist_id: str, items: dict[str, str],
+                           conn: Optional[Connection] = None) -> None:
+    """Replace the recorded items of one synced playlist with ``items``."""
+    if not yt_playlist_id:
+        return
+    own = conn is None
+    c = conn or connect()
+    try:
+        ensure_yt_playlist_items_schema(c)
+        c.execute("DELETE FROM yt_playlist_items WHERE yt_playlist_id = %s", (yt_playlist_id,))
+        for set_video_id, video_id in items.items():
+            c.execute(
+                "INSERT INTO yt_playlist_items (yt_playlist_id, set_video_id, video_id) VALUES (%s, %s, %s)",
+                (yt_playlist_id, set_video_id, video_id),
+            )
+        c.commit()
+    finally:
+        if own:
+            c.close()
+
+
 def get_saved_playlists(
     limit: int = 50,
     conn: Optional[Connection] = None,
