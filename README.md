@@ -46,7 +46,7 @@ still need internet access. Celery's task-result store may separately use
 | Host control API | Desktop playback, stage state, `/tv` and `/mood` | 8765 |
 | MCP / graph server | AI tools, playlists and `/graph` | 8888 |
 | Unified dashboard | Browser frontend and aggregation API | 8900 |
-| OpenSearch | Derived artist and vector search indexes | 9200 |
+| OpenSearch | Derived artist and vector search indexes | 30920 (`os.active.karaoke.internal`) |
 | Ollama | Local AI DJ model | 11434 |
 | RabbitMQ | Celery task broker | 5672 |
 | Flower | Worker/task monitoring | 5555 |

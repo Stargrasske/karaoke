@@ -5,7 +5,8 @@ on:
     branches: [main]
     paths:
       - "docs/**"
-      - "mkdocs.yml"
+      - "scripts/build_docs.py"
+      - "scripts/check_wiki_port.py"
       - "scripts/doc_sync.py"
       - "src/karaoke/**"
       - "Makefile"
@@ -13,7 +14,8 @@ on:
   pull_request:
     paths:
       - "docs/**"
-      - "mkdocs.yml"
+      - "scripts/build_docs.py"
+      - "scripts/check_wiki_port.py"
       - "scripts/doc_sync.py"
       - "src/karaoke/**"
       - "Makefile"
@@ -26,7 +28,7 @@ concurrency:
 
 jobs:
   validate-docs:
-    name: Validate documentation and MkDocs build
+    name: Validate documentation and wiki build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -39,21 +41,12 @@ jobs:
       - name: Install documentation dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install \
-            mkdocs==1.6.1 \
-            mkdocs-materialx==10.0.9 \
-            mkdocs-mermaid2-plugin==1.2.3 \
-            mkdocs-monorepo-plugin==1.1.2 \
-            "mkdocstrings[python]>=1.0.7" \
-            "mkdocstrings-python>=2.0.3" \
-            "mkdocs-graphviz>=1.5.3" \
-            "mkdocs-glightbox>=0.5.2" \
-            pyyaml
+          pip install pyyaml
 
       - name: Audit documentation drift
         env:
           PYTHONPATH: src
         run: python scripts/doc_sync.py --check
 
-      - name: Build MkDocs site (strict)
-        run: mkdocs build --strict
+      - name: Wiki build check (port docs/ into the Quartz content tree)
+        run: python scripts/check_wiki_port.py

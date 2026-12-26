@@ -7,8 +7,13 @@ After=network-online.target
 Type=oneshot
 RemainAfterExit=yes
 WorkingDirectory=/home/tina/karaoke
-ExecStart=/usr/bin/python3 /home/tina/karaoke/scripts/bao_env.py
-# OpenBao may still be sealed/starting right after login: try again instead of leaving the services without a password.
+# OpenBao is a system service and may not answer yet right after login (2026-12-22: refused until 11:42:18, the file was
+# written 11:43:41). A failed start does NOT hold back the karaoke-* units ordered After= it, so they started without
+# the file and kept an empty environment until restarted. So wait here: the unit stays "activating" (and the units after
+# it wait) until the file is written, or fails after about 5 minutes.
+ExecStart=/bin/sh -c 'for i in $(seq 1 60); do /usr/bin/python3 /home/tina/karaoke/scripts/bao_env.py && exit 0; sleep 5; done; exit 1'
+TimeoutStartSec=330
+# Still retry later if even that fails.
 Restart=on-failure
 RestartSec=15
 

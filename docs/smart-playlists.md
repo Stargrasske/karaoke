@@ -152,3 +152,5 @@ returning track ids best first. A new sub-genre list is one line in `SUBGENRES`
   return a `PAfeature_enablement` prompt). The review usually takes about 24 hours and
   can be checked in the Google account. A refused change is logged and the track sync
   still runs. Retry with `make smart-playlists` once the verification is approved.
+What a list is like (sort, arcs, genres, moods) and the AI tagline and description:
+[Playlist analysis](concepts/playlist-analysis.md).

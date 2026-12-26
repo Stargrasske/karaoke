@@ -81,7 +81,7 @@ class Settings:
             os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))
         ) / "karaoke"
         return cls(
-            opensearch_url=os.environ.get("OPENSEARCH_URL", "http://localhost:9200"),
+            opensearch_url=os.environ.get("OPENSEARCH_URL", "http://os.active.karaoke.internal:30920"),
             music_dir=Path(os.environ.get("MUSIC_DIR", str(Path.home() / "Music"))).expanduser(),
             embed_model=os.environ.get("EMBED_MODEL", "all-MiniLM-L6-v2"),
             index_name=os.environ.get("KARAOKE_INDEX", "tracks"),

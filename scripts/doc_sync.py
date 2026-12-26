@@ -154,8 +154,8 @@ def audit_documentation(repo_root: Path) -> dict[str, Any]:
     drift_detected = bool(
         missing_api_modules
         or stale_api_modules
-        or unlinked_docs
-        or broken_nav_links
+        # unlinked_docs / broken_nav_links are reported but are not drift: the published wiki is built by
+        # scripts/build_docs.py (checked by scripts/check_wiki_port.py), and mkdocs.yml is deprecated since 1.11.0.
         or missing_make_targets
         or stale_targets_doc
     )
@@ -340,14 +340,14 @@ def print_report(results: dict[str, Any], fixed_api: int = 0, fixed_targets: boo
 
     print(f"\nTotal Markdown Doc Files: {results['total_doc_files']}")
     if results["unlinked_docs"]:
-        print(f"[!] Unlinked Markdown Files in mkdocs.yml ({len(results['unlinked_docs'])}):")
+        print(f"[info] Not listed in the deprecated mkdocs.yml ({len(results['unlinked_docs'])}; not drift, the wiki does not use it):")
         for d in results["unlinked_docs"]:
             print(f"    - docs/{d}")
     else:
-        print("[ok] All Markdown files are linked in mkdocs.yml")
+        print("[ok] All Markdown files are listed in mkdocs.yml")
 
     if results["broken_nav_links"]:
-        print(f"[!] Broken Navigation Links in mkdocs.yml ({len(results['broken_nav_links'])}):")
+        print(f"[info] mkdocs.yml lists files that do not exist ({len(results['broken_nav_links'])}; not drift):")
         for b in results["broken_nav_links"]:
             print(f"    - docs/{b} (file not found)")
 
@@ -371,7 +371,7 @@ def print_report(results: dict[str, Any], fixed_api: int = 0, fixed_targets: boo
 
     print("=================================================================")
     if results["drift_detected"] and not (fixed_api and fixed_targets):
-        print("Status: DRIFT DETECTED (run with --fix or update mkdocs.yml)")
+        print("Status: DRIFT DETECTED (run with --fix)")
     else:
         print("Status: CLEAN / SYNCHRONIZED")
     print("=================================================================")

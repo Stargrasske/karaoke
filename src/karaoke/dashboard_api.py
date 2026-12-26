@@ -3,7 +3,7 @@
 Combines:
 - Host-side stage/prompter state, live lyrics & mood visualizer (:8765)
 - Similarity graph & MCP tools (:8888)
-- OpenSearch artist cache & Wikidata persistent ID relations (:9200)
+- OpenSearch artist cache & Wikidata persistent ID relations (NodePort 30920 on the active cluster)
 - Local Ollama AI DJ chat with live UI actions (:11434)
 """
 from __future__ import annotations
@@ -33,7 +33,7 @@ logging.basicConfig(level=logging.INFO)
 CTRL_API_URL = os.environ.get("KARAOKE_CTRL_API_URL", "http://127.0.0.1:8765")
 MCP_API_URL = os.environ.get("KARAOKE_MCP_API_URL", "http://127.0.0.1:8888")
 LIB_API_URL = os.environ.get("KARAOKE_LIB_API_URL", "http://127.0.0.1:8000")
-OPENSEARCH_URL = os.environ.get("OPENSEARCH_URL", "http://127.0.0.1:9200")
+OPENSEARCH_URL = os.environ.get("OPENSEARCH_URL", "http://os.active.karaoke.internal:30920")
 
 
 def _os_auth():
