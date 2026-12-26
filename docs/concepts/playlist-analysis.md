@@ -6,7 +6,7 @@ What the analysis says about a saved playlist, and why it is split into two part
 
 - **Facts** are computed from the database and never come from a model. They say how the playlist moves: whether it is sorted, how tempo and energy change across the night, how the years, genres and moods are spread, and how smoothly the keys follow each other.
 - **Write-up** is optional and comes from Ollama. It has two pieces, from two models:
-  - the **description and arc** come from `qwen3:4b-instruct` (the DJ model). It gets the facts and is told to use only them;
+  - the **description and arc** come from `qwen3:4b-instruct` (the DJ model). It gets the facts and is told to use only them. It names the one or two artists with the most tracks and the most-viewed track, and says that a view count belongs to the video the track uses;
   - the **tagline** comes from `gemma3:1b`. It gets only the playlist title, with decades spelled out (`Decade: 1980s` becomes `Decade: eighties`), so it has no figures to repeat.
 
 The write-up is labelled `ai_generated: true` and records which model wrote each part. Nothing is stored or published by the analysis itself. Review the text before it leaves the machine: a playlist description on YouTube Music is public once the list is UNLISTED or PUBLIC.
@@ -21,6 +21,7 @@ Per track: release year (`track_year`, remasters excluded), BPM and energy and k
 - **Title check.** A "Genre: X" title is checked against the top tags. If X is missing from them, the write-up is told to say so.
 - **Key smoothness** is the mean Camelot compatibility of neighbours. On the generated lists it sits around 0.4, which is close to random, so it says little here.
 - `genres_known` is the number of tracks with a genre. Zero means the data is missing, not that there is no genre, and the write-up is told to say so.
+- **Views** are YouTube view counts per track, from the scan described under [Hot on YouTube](#hot-on-youtube). A track without a count is left out of the view figures, and `popularity.known` says how many have one.
 
 ## Artists
 
@@ -31,7 +32,29 @@ Each track's artist is read from its credit. A credit such as "Queens Of The Sto
 
 A guest is only counted when the credit or title says so. A guest written without "feat." is counted as part of the artist name, and a name cut short by a dash, bracket or slash is cut there too.[^1]
 
-## Sample (Decade: 2010s, 2026-12-24)
+## Hot on YouTube
+
+YouTube Music's playlist data has no view counts, and there is no YouTube Data API key in this setup. So `karaoke.youtube_views` reads each video's metadata with yt-dlp (no download, about three seconds a video) and stores the count in `yt_video_views`. It scans the videos in the generated Genre, Smart and Decade lists only, and skips any video it already has a count for.
+
+- Run it with `python -m karaoke.youtube_views --workers 2`; `--dry-run` only counts the pending videos. Run it in the background, it takes about an hour for all the generated lists.
+- About 1 to 2 in 100 lookups fail: the video is unavailable or private, or YouTube asks the client to sign in. A failed video is stored with its error and tried again on the next run.
+- A count is for the video the playlist holds, which can be a cover, a live take or a remaster. It measures that recording, not the artist, so the write-up says so.
+
+The popularity facts are the median count, the three most-viewed tracks and the three artists with the most views in total.
+
+## Examples for review
+
+PENDING: the two examples below are written once the view scan is complete. They are not reviewed yet.
+
+### Decade: 2010s
+
+PENDING
+
+### Genre: Stoner & Doom
+
+PENDING
+
+## Earlier sample (before artists and views were added)
 
 Facts, abridged: 99 tracks, years 2010 to 2019 (median 2013), median BPM 112 (p10 83, p90 152), tempo flat, energy falls, no clear order. Top genres: alternative rock 11%, psychedelic rock 8%, rock 8%. Moods: angry 40%, tender 24%, sad 22%, happy 13%.
 
