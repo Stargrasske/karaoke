@@ -2767,5 +2767,23 @@ def main() -> None:
         uvicorn.run(app, host=args.host, port=args.port, log_level="info")
 
 
+@dj_mcp.tool()
+def analyze_playlist(playlist_id: str, with_write_up: bool = True) -> str:
+    """Analyse a saved playlist: how it is sorted, how tempo and energy move across it, key smoothness, genres and moods, plus an AI-written note.
+
+    Args:
+        playlist_id: The saved playlist ID (e.g. 'smart-genre-folk', 'dj-list').
+        with_write_up: Also ask the local Ollama model for a short description. The
+            description is labelled ai_generated; review it before publishing it.
+
+    Returns:
+        JSON with 'facts' (computed from the database, not the model) and, when asked
+        for, 'write_up' (tagline, description, arc). Facts are always present.
+    """
+    from . import playlist_analysis
+    return json.dumps(playlist_analysis.analyse(playlist_id, with_llm=with_write_up),
+                      indent=2, ensure_ascii=False)
+
+
 if __name__ == "__main__":
     main()

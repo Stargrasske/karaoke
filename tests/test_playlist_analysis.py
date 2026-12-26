@@ -1,0 +1,96 @@
+"""Facts about a playlist's order and sound, and the optional Ollama write-up."""
+
+from karaoke import playlist_analysis as pa
+
+
+def _rows(years=None, bpms=None, energies=None, keys=None, genres=None, moods=None):
+    n = max(len(x) for x in (years, bpms, energies, keys, genres, moods) if x)
+    out = []
+    for i in range(n):
+        out.append({
+            "year": years[i] if years else None,
+            "bpm": bpms[i] if bpms else None,
+            "energy": energies[i] if energies else None,
+            "key": keys[i] if keys else None,
+            "genre": genres[i] if genres else None,
+            "mood": moods[i] if moods else None,
+        })
+    return out
+
+
+def test_empty_playlist_has_only_the_count():
+    assert pa.facts([]) == {"tracks": 0}
+
+
+def test_playlist_sorted_by_year_is_called_ascending():
+    years = list(range(1960, 1990))  # 30 tracks, in order
+    f = pa.facts(_rows(years=years))
+    assert f["sorted_by"].startswith("year (ascending")
+    assert f["years"]["min"] == 1960 and f["years"]["max"] == 1989
+
+
+def test_shuffled_playlist_is_not_called_sorted():
+    years = [1980, 1961, 1999, 1970, 1988, 1965, 1992, 1968, 1975, 1963, 1990, 1972]
+    assert pa.facts(_rows(years=years))["sorted_by"].startswith("no clear order")
+
+
+def test_tempo_that_falls_across_the_night_is_reported():
+    bpms = [150] * 6 + [120] * 6 + [90] * 6
+    f = pa.facts(_rows(bpms=bpms))
+    assert f["tempo_arc"] == "falls"
+    assert f["bpm"]["median"] == 120
+
+
+def test_decades_are_a_share_not_a_guess():
+    f = pa.facts(_rows(years=[1961, 1968, 1972, 1979]))
+    assert f["decades"] == {"1960s": 0.5, "1970s": 0.5}
+
+
+def test_title_genre_is_checked_against_the_tags():
+    genres = ["blues rock"] * 4 + ["punk rock"] * 2
+    f = pa.facts(_rows(genres=genres), name="Genre: Blues Rock")
+    assert f["title_genre_in_top_tags"] is True
+    f2 = pa.facts(_rows(genres=["punk rock"] * 4), name="Genre: Folk")
+    assert f2["title_genre_in_top_tags"] is False
+
+
+def test_key_smoothness_is_one_for_a_single_key():
+    f = pa.facts(_rows(keys=["A minor"] * 5))
+    assert f["key_smoothness"] == 1.0
+
+
+def test_write_up_is_skipped_when_ollama_is_down():
+    assert pa.describe({"tracks": 1}, url="http://127.0.0.1:9", timeout=2) == {}
+
+
+def test_reply_json_is_parsed_and_plain_text_is_kept():
+    ok = pa._parse_reply('{"description": "d", "arc": "a"}')
+    assert ok == {"description": "d", "arc": "a"}
+    plain = pa._parse_reply("just some prose")
+    assert plain == {"description": "just some prose", "arc": ""}
+
+
+def test_tagline_is_skipped_when_ollama_is_down():
+    assert pa.tagline("Genre: Folk", url="http://127.0.0.1:9", timeout=2) == {}
+
+
+def test_tagline_model_gets_no_figures(monkeypatch):
+    seen = {}
+
+    def fake(model, system, user, url, timeout):
+        seen["user"] = user
+        return "Folk hearts, punk bones"
+
+    monkeypatch.setattr(pa, "_ollama_chat", fake)
+    out = pa.tagline("Decade: 1960s")
+    assert "1960" not in seen["user"] and "sixties" in seen["user"]
+    assert out["tagline"] == "Folk hearts, punk bones"
+    assert out["model"] == pa.TAGLINE_MODEL
+
+
+def test_tagline_with_a_figure_or_long_line_is_dropped(monkeypatch):
+    monkeypatch.setattr(pa, "_ollama_chat", lambda *a, **k: "Rocking since 1968!")
+    assert pa.tagline("Genre: Folk")["tagline"] == ""
+    monkeypatch.setattr(pa, "_ollama_chat",
+                        lambda *a, **k: "one two three four five six seven eight nine ten eleven twelve thirteen")
+    assert pa.tagline("Genre: Folk")["tagline"] == ""
