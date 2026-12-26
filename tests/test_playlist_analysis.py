@@ -94,3 +94,23 @@ def test_tagline_with_a_figure_or_long_line_is_dropped(monkeypatch):
     monkeypatch.setattr(pa, "_ollama_chat",
                         lambda *a, **k: "one two three four five six seven eight nine ten eleven twelve thirteen")
     assert pa.tagline("Genre: Folk")["tagline"] == ""
+
+
+def test_artists_top_list_and_featuring_guests_come_from_the_credits():
+    tracks = [
+        {"artist": "Queens Of The Stone Age", "title": "Song For The Dead"},
+        {"artist": "Queens Of The Stone Age / feat. Dave Grohl", "title": "Song (Live)"},
+        {"artist": "65daysofstatic", "title": "Come to Me (feat. Robert Smith)"},
+        {"artist": "Queens Of The Stone Age", "title": "No One Knows"},
+    ]
+    out = pa.facts(tracks)
+    assert out["artists"]["distinct"] == 2
+    assert out["artists"]["top"][0] == {"artist": "Queens Of The Stone Age", "tracks": 3}
+    assert out["featuring"]["tracks"] == 2
+    guests = {g["artist"] for g in out["featuring"]["guests"]}
+    assert guests == {"Dave Grohl", "Robert Smith"}
+
+
+def test_no_artist_data_means_no_artist_facts():
+    out = pa.facts([{"year": 1990}, {"year": 1991}])
+    assert "artists" not in out and "featuring" not in out

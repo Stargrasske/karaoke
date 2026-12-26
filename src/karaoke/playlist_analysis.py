@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import statistics
 import urllib.request
 from collections import Counter
@@ -33,8 +34,16 @@ DECADE_WORDS = {"1950s": "fifties", "1960s": "sixties", "1970s": "seventies", "1
                 "1990s": "nineties", "2000s": "two-thousands", "2010s": "twenty-tens",
                 "2020s": "twenty-twenties"}
 ARC_THRESHOLD = {"bpm": 8.0, "energy": 0.05}  # change needed between the thirds to call an arc
+# A guest credit in a title or artist string: "feat. X", "ft X", "featuring X".
+FEATURING = re.compile(r"\b(?:feat|ft|featuring)\.?\s+([^()\[\]\-/]+)", re.IGNORECASE)
 SORT_MIN_RHO = 0.5  # rank correlation with position needed to call a playlist sorted
 SORT_MIN_KNOWN = 8  # tracks with a value needed before a sort is claimed
+
+
+def _primary_artist(credit: Any) -> str:
+    """The credit without its guest part: "Queens Of The Stone Age / feat. Dave Grohl" -> the band."""
+    head = re.split(r"\s*/?\s*\b(?:feat|ft|featuring)\.?\s", str(credit), maxsplit=1, flags=re.IGNORECASE)[0]
+    return " ".join(head.strip(" /").split())
 
 
 def _ranks(values: list[float]) -> list[float]:
@@ -155,6 +164,26 @@ def facts(tracks: list[dict[str, Any]], name: Optional[str] = None) -> dict[str,
     if moods:
         m = Counter(moods)
         out["moods"] = [{"mood": k, "share": round(v / len(moods), 2)} for k, v in m.most_common(4)]
+
+    artists = [_primary_artist(t["artist"]) for t in tracks if t.get("artist")]
+    artists = [a for a in artists if a]
+    if artists:
+        ac = Counter(artists)
+        out["artists"] = {"distinct": len(ac),
+                          "top": [{"artist": a, "tracks": c} for a, c in ac.most_common(5)]}
+        # A featured guest is named in the title ("(feat. X)") or the credit ("X feat. Y").
+        guests: list[str] = []
+        featured_tracks = 0
+        for t in tracks:
+            # Search the credit and the title separately, so a guest cannot run on into the title.
+            found = [g for part in (t.get("artist") or "", t.get("title") or "")
+                     for g in FEATURING.findall(part)]
+            if found:
+                featured_tracks += 1
+                guests.extend(" ".join(g.split()) for g in found)
+        out["featuring"] = {"tracks": featured_tracks,
+                            "guests": [{"artist": g, "tracks": c}
+                                       for g, c in Counter(guests).most_common(5)]}
 
     smooth = _key_smoothness([t.get("key") for t in tracks])
     if smooth is not None:

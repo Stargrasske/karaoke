@@ -22,6 +22,15 @@ Per track: release year (`track_year`, remasters excluded), BPM and energy and k
 - **Key smoothness** is the mean Camelot compatibility of neighbours. On the generated lists it sits around 0.4, which is close to random, so it says little here.
 - `genres_known` is the number of tracks with a genre. Zero means the data is missing, not that there is no genre, and the write-up is told to say so.
 
+## Artists
+
+Each track's artist is read from its credit. A credit such as "Queens Of The Stone Age / feat. Dave Grohl" counts as the band, Queens Of The Stone Age, and Dave Grohl is recorded as a guest. The top artists are the ones with the most tracks, and the guests are the names given after "feat.", "ft" or "featuring" in a credit or title.
+
+- **Decade: 2010s:** 87 different artists across 99 tracks. The top five all have two tracks each (Vektor, Dinosaur Jr., Goat, The Claypool Lennon Delirium, Ty Segall), so no artist dominates. Five tracks feature a guest: Robert Smith, Wanz, Anna Naklab, Tricky and Lauren Bennett & GoonRock.
+- **Genre: Stoner & Doom:** 75 different artists. The top two are Melvins and All Them Witches, three tracks each. Queens Of The Stone Age has two tracks, and one of them features Dave Grohl.
+
+A guest is only counted when the credit or title says so. A guest written without "feat." is counted as part of the artist name, and a name cut short by a dash, bracket or slash is cut there too.[^1]
+
 ## Sample (Decade: 2010s, 2026-12-24)
 
 Facts, abridged: 99 tracks, years 2010 to 2019 (median 2013), median BPM 112 (p10 83, p90 152), tempo flat, energy falls, no clear order. Top genres: alternative rock 11%, psychedelic rock 8%, rock 8%. Moods: angry 40%, tender 24%, sad 22%, happy 13%.
@@ -56,3 +65,5 @@ Six generated lists, both models, the same facts:
 - Store the write-up (a field next to the saved playlist, or a dashboard view) or generate it on demand only.
 - Run the percentage check on the description before it is shown.
 - Push a reviewed description to YouTube Music (`edit_playlist` with a description) only after a human has read it.
+
+[^1]: How the playlists are generated, which rules pick the tracks and how they are published is in the [smart playlists doc on GitHub](https://github.com/violetina/karaoke/blob/main/docs/smart-playlists.md). The figures on this page come from the saved playlists in the database. The description, arc and tagline are written by local models, are labelled as AI-generated, and are reviewed by a person before they are used anywhere public.
