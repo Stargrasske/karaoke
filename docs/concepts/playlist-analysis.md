@@ -141,6 +141,153 @@ hermes3:3b, sample 2:
 
 Read this way: hermes3:3b kept the figures more reliably, but its "20-teens" stand-in and the dropped year are still errors. gemma3:1b is livelier, but it changed a figure and misattributed a guest in one sample each. Neither output should be published without a person reading it against the facts.
 
+## Write-up benchmark: five models, two lists (text, reviewed)
+
+The text the playlist write-up produces, from five models. Each model wrote the description and arc from the same facts, and the tagline from the title, twice per list. Lists: Decade: 1970s and Genre: Progressive Rock, on balanced, AC. Raw output: `writeup_bench.json` in the scratch folder. Every output was read against the facts. AI-generated; not for publication without review.
+
+What the facts say, for checking: Decade: 1970s has 99 tracks, years 1970 to 1979, median tempo 123 BPM, energy falls, top genre progressive rock 12%, moods happy 37%, angry 34%. Top tracks: Bohemian Rhapsody (Queen) 2,129,048,516 views; Don't Stop 'Til You Get Enough 619,820,668; Rock With You 555,470,596. Top artists by views: Queen, Michael Jackson (1.18 billion), AC/DC. Track-count lead is a tie at two tracks. Genre: Progressive Rock has 99 tracks, years 1966 to 2026, median 2000, median tempo 123 BPM, energy falls, progressive rock 34%, alternative rock 19%, moods angry 46%, tender 26%. Top track: Carry On Wayward Son (Kansas) 196,697,380 views; top artists by views: Kansas, Bullet With Butterfly Wings, The Alan Parsons Project (82,042,466 across tracks). Track-count lead: Motorpsycho, Deep Purple, Ozric Tentacles, three each.
+
+| model | outputs read | wrong claims | overstated | arc field | format |
+|---|---|---|---|---|---|
+| qwen3:4b-instruct | 4 | 1 | 5 | right in all 4 | right |
+| llama3.2:3b | 4 | 2 | 0 | "builds" in all 4 (energy falls) | right |
+| hermes3:3b | 4 | 4 | 0 | empty in all 4 | broken in all 4 (keys in the text) |
+| ministral-3:3b | 4 | 5 | 1 | right | right; markdown bold in one |
+| qwen2.5:3b | 4 | 3 | 2 | right | right |
+
+Automatic number check: it caught the 213M and 4,789,651,616 figures. It also flagged 196, which is 196.7 million rounded down, so the check gives false alarms too. It did not catch wrong counts that happen to be real numbers in the facts ("99 years", "85 years"), and it cannot see a claim like "highest views" or "the majority". Those were found by reading.
+
+Taglines: the production pipeline writes taglines with gemma3:1b, not these models. Here each model also wrote a tagline. Some came back empty after the digit and length filter (qwen3 and qwen2.5 on the 1970s list, both samples).
+
+#### Decade: 1970s
+
+**qwen3:4b-instruct, sample 1.** Tagline: none (rejected). Arc: energy falls.
+
+> The playlist includes 99 tracks from the 1970s, primarily in rock and progressive rock genres, with a notable presence of Michael Jackson, Bee Gees, and Pink Floyd. The mood is mostly happy and angry, with a balanced mix of tender and sad tones. The most-viewed track is 'Bohemian Rhapsody' by Queen, with over 2 billion YouTube views, and Michael Jackson is both the most-played artist and has the highest views among artists. The energy of the playlist falls over time, and the tempo remains flat.
+
+Review: Overstated: "primarily in rock and progressive rock" (progressive rock is 12%). Wrong: Michael Jackson "has the highest views among artists"; Queen has (2.1 billion vs 1.2 billion). "Most-played" overstates a tie at two tracks. Figures right.
+
+**qwen3:4b-instruct, sample 2.** Tagline: none (rejected). Arc: energy falls.
+
+> The playlist consists of 99 tracks spanning the 1970s, primarily in rock and progressive rock genres, with a median tempo of 123 BPM. It features a mix of moods, including happy and angry, with a notable presence of Michael Jackson, Bee Gees, and Pink Floyd. The most-viewed track is 'Bohemian Rhapsody' by Queen, with over 2 billion YouTube views, making it the most popular song in the collection.
+
+Review: Overstated: "primarily in rock and progressive rock". Figures right (99 tracks, 123 BPM, 2 billion views).
+
+**llama3.2:3b, sample 1.** Tagline: "Get funky with the groovy vibes of the seventies!". Arc: builds.
+
+> This karaoke playlist features 99 tracks from the 1970s, with a focus on progressive rock, rock, and hard rock. The playlist includes popular tracks from artists like Michael Jackson and Queen, with a total of 4,789,651,616 views on YouTube. The playlist is curated to provide a fun and energetic experience.
+
+Review: Wrong: "a total of 4,789,651,616 views". No such total exists in the facts. The arc field says "builds"; the energy falls.
+
+**llama3.2:3b, sample 2.** Tagline: "Stayin Alive in the Groovy Seventies". Arc: builds.
+
+> A curated karaoke playlist featuring 99 tracks from the 1970s, with a mix of progressive rock, rock, hard rock, post-punk, and blues rock genres. The playlist is designed to take the energy from happy to sad, with a focus on iconic tracks from artists like Michael Jackson and Queen.
+
+Review: Vague but not wrong. The arc field says "builds"; the energy falls. "From happy to sad" is loose.
+
+**hermes3:3b, sample 1.** Tagline: "Whimsic: Sing into the Seventies Night!". Arc: empty.
+
+> "description: This curated karaoke playlist features a mix of hard rock, post-punk, and blues rock tracks from the 1970s. Artists like Michael Jackson, Bee Gees, and Pink Floyd have contributed to the happy, energetic mood of the night, with hits like 'Bohemian Rhapsody' and 'Don't Stop 'Til You Get Enough' as the most-viewed tracks on YouTube. 
+> "arc: A journey through nostalgia and emotion."
+
+Review: Format broken: the output is a quoted "description:" block, the arc is empty. The text itself is accurate.
+
+**hermes3:3b, sample 2.** Tagline: "Whimsic: Sing into the Seventies Night!". Arc: empty.
+
+> "description: This curated karaoke playlist features a diverse selection of hard rock, post-punk, and blues rock tracks from the 1970s. Artists like Michael Jackson, Bee Gees, and Pink Floyd are well-represented in the collection, with hits like 'Bohemian Rhapsody', 'Don't Stop 'Til You Get Enough', and 'Rock With You' drawing crowds to sing along to their timeless tunes.
+> description: The night's energy gradually falls as the evening progresses, with a mix of happy, angry, tender, and sad moods reflected in the music. The tempo is relatively flat, and the songs have a median BPM of 123, with a range from 92 to 152 BPM.
+> arc: A journey through the night's musical landscape, with a focus on the 1970s rock scene and its diverse subgenres."
+
+Review: Format broken: the description is repeated under two keys and the arc is empty. Figures right; "range from 92 to 152" is the 10th-90th percentile.
+
+**ministral-3:3b, sample 1.** Tagline: "*"Swing with sass, dance like the disco’s wildest dream!"*". Arc: slow-to-fading energy.
+
+> A 99-track playlist of mostly 1970s songs, spanning progressive rock, rock, and hard rock. The most-viewed track is Queen’s *Bohemian Rhapsody* (213M YouTube views), while the top artists are Queen and Michael Jackson (both with over 1B views). The moods lean toward happy and angry, with a slow-to-moderate tempo that gradually loses energy.
+
+Review: Wrong unit: "Bohemian Rhapsody (213M YouTube views)". It is 2.1 billion, ten times too small. The "over 1B" for Queen and Michael Jackson is right.
+
+**ministral-3:3b, sample 2.** Tagline: "*"Sashay into the disco—glamour, beats, and pure joy!"*". Arc: upbeat with a gradual energy decline.
+
+> This playlist features 99 tracks spanning the late 1970s, predominantly progressive rock or rock with a focus on energetic, happy, and angry themes. The most-viewed track is Queen’s *Bohemian Rhapsody* (YouTube), and the artists with the most tracks are Michael Jackson and the Bee Gees.
+
+Review: Wrong: "the late 1970s" (the years run 1970 to 1979, median 1976). Overstated: "predominantly progressive rock or rock" (12%). Tie not mentioned: Michael Jackson and Bee Gees share the lead with three others.
+
+**qwen2.5:3b, sample 1.** Tagline: none (rejected). Arc: The night starts with high-energy progressive rock and hard rock tracks, gradually shifting to a more mellow mood as the night progresses..
+
+> The karaoke playlist features a diverse mix of progressive rock and hard rock tracks from the 1970s, with Michael Jackson and Pink Floyd dominating the list. The night's playlist is characterized by a gradual decline in energy, with the most popular tracks being Queen's 'Bohemian Rhapsody', Michael Jackson's 'Don't Stop 'Til You Get Enough', and 'Rock With You'.
+
+Review: Overstated: "Michael Jackson and Pink Floyd dominating the list" (each has two tracks, tied with three others). Figures right otherwise.
+
+**qwen2.5:3b, sample 2.** Tagline: none (rejected). Arc: The night starts with high-energy progressive rock tracks and gradually transitions to slower, tender songs, creating a balanced and engaging experience for the audience..
+
+> The karaoke playlist is diverse, spanning 99 years with a strong emphasis on progressive rock and rock genres. The night's playlist features a mix of upbeat and slower tracks, with a focus on popular hits like 'Bohemian Rhapsody' and 'Don't Stop 'Til You Get Enough'. The energy arc is expected to fall, making the night a dynamic mix of high-energy and mellow songs.
+
+Review: Wrong: "spanning 99 years" (99 tracks; the years run 1970 to 1979). Top artist not named.
+
+#### Genre: Progressive Rock
+
+**qwen3:4b-instruct, sample 1.** Tagline: "Soar with the stars on this rock journey through time and sound". Arc: energy falls.
+
+> The playlist includes 99 tracks spanning from 1966 to 2026, with a strong focus on progressive rock (34% of tracks), followed by alternative rock and psychedelic rock. The mood is predominantly angry (46%), with notable shares of tender and happy moods. Tracks are mostly from the 1970s and 2000s decades, and the median tempo is 123 BPM. The most-viewed track is 'Carry on Wayward Son' by Kansas, with 196,697,380 YouTube views. The top artists by views are Kansas, Bullet With Butterfly Wings, and The Alan Parsons Project.
+
+Review: Figures right (1966 to 2026, 34%, 46%, 123 BPM, 196,697,380). Overstated: "tracks mostly from the 1970s and 2000s" (25% each).
+
+**qwen3:4b-instruct, sample 2.** Tagline: "Soar with the stars on this rock adventure". Arc: starts angry, fades into tender.
+
+> The playlist includes 99 tracks spanning from 1966 to 2026, with a strong presence of progressive rock (34% of the genres), followed by alternative rock and psychedelic rock. The majority of the tracks are from the 1970s and 2000s, with a median tempo of 123 BPM and a consistent, flat tempo arc. The mood is predominantly angry (46%), with notable tender and happy elements. Tracks are curated without clear order, and the most-viewed track is 'Carry on Wayward Son' by Kansas, with over 197 million YouTube views. Artists like Motorpsycho, Deep Purple, and Ozric Tentacles each appear three times, and Kansas has the highest view count among artists.
+
+Review: Figures right. Overstated: "the majority of the tracks are from the 1970s and 2000s" (50% together, not a majority). Kansas as the top artist by views is right.
+
+**llama3.2:3b, sample 1.** Tagline: "Sonic Odyssey Awaits Your Vocal Mayhem Tonight". Arc: Build.
+
+> This karaoke playlist features 99 tracks spanning from 1966 to 2026, with a focus on progressive rock and alternative rock. The playlist includes tracks with a range of moods, from angry to happy. The most popular track is 'Carry on Wayward Son' by Kansas, viewed over 196 million times on YouTube.
+
+Review: Figures right where given, but thin: no artist, no share. The arc says "build"; the energy falls.
+
+**llama3.2:3b, sample 2.** Tagline: "Let Loose and Get Progressive Tonight". Arc: builds.
+
+> This karaoke playlist features 99 tracks spanning 85 years, with a focus on progressive rock and alternative rock. The playlist is curated to evoke a range of emotions, from anger to tender moments, and features a mix of iconic tracks and lesser-known gems. The energy of the playlist falls throughout the night.
+
+Review: Wrong: "spanning 85 years" (1966 to 2026 is 60 years; 85 is the number of tracks with a known year). The arc says "builds"; the energy falls.
+
+**hermes3:3b, sample 1.** Tagline: "Elevate to Melodic Heights of Progressive Rock". Arc: empty.
+
+> "description: At tonight's karaoke night, you'll find a curated selection of progressive rock tracks from the 2000s and 2010s that lean towards tender and happy moods. The artists Deep Purple and Motorpsycho have the most tracks featured, with a mix of psychedelic and hard rock elements. The most-viewed track, 'Carry on Wayward Son' by Kansas, has over 196 million YouTube views. 
+> "arc: From mellow to more energetic, building up to a climactic moment."
+
+Review: Wrong: "progressive rock tracks from the 2000s and 2010s" (the list spans 1966 to 2026). Wrong mood: "lean towards tender and happy" (angry is 46%). Format broken; the arc is empty.
+
+**hermes3:3b, sample 2.** Tagline: "Elevate to Elysian Melodies". Arc: empty.
+
+> "description: At tonight's karaoke night, attendees will find a curated selection of progressive rock tracks from the 2000s and 2010s, featuring artists like Motorpsycho, Deep Purple, and Ozric Tentacles. The most-viewed track, 'Carry on Wayward Son' by Kansas, has garnered over 196 million YouTube views. The night's mood leans towards the tender and happy, with a few angry and sad tracks mixed in. 
+> "arc: Building to a crescendo of euphoria and exploration, the night will gradually transition into a reflective journey, ending with a serene, tender finale."
+
+Review: Wrong: the same decade claim, and "the night's mood leans towards tender and happy, with a few angry and sad tracks" (angry is the top mood, not a few tracks). Format broken; the arc is empty.
+
+**ministral-3:3b, sample 1.** Tagline: "*"Melodies that dance between chaos and grace!"*". Arc: energetic then reflective.
+
+> This playlist features **99 tracks** spanning from **1966 to 2026**, with a median release year of **2000**. The majority of songs are **progressive rock** (34%) with strong moods of **angry** (46%) and **tender** (26%). Most popular on YouTube is *Carry on Wayward Son* by **Kansas**, with over **196 million views** on its video.
+
+Review: Wrong: "the majority of songs are progressive rock (34%)". Figures otherwise right.
+
+**ministral-3:3b, sample 2.** Tagline: "*"Sing along to the wild, wobbling symphony!"*". Arc: rock-heavy, emotional energy drop.
+
+> This playlist features 99 tracks spanning from 1966 to 2026, predominantly from the 2000s. The majority of songs belong to **progressive rock** (34%) and are intended to evoke an **angry** or **tender** mood. The night’s vibe is steady in tempo but descends in energy.
+
+Review: Wrong: "predominantly from the 2000s" (25%, same as the 1970s) and "the majority ... progressive rock (34%)".
+
+**qwen2.5:3b, sample 1.** Tagline: "Rock Beyond the Stars". Arc: progresses then declines.
+
+> The karaoke playlist for the night is heavily influenced by progressive rock, featuring a mix of older and more recent tracks. The playlist is diverse, with a strong presence of progressive rock songs, but also includes a few alternative rock and punk rock tracks. The night's energy arc is characterized by a steady progression, with a slight decline towards the end, reflecting the mood arc. The most popular track, with over 196 million views, is 'Carry On Wayward Son' by Kansas, which is also one of the most performed tracks in the playlist.
+
+Review: Unsupported: "one of the most performed tracks". Overstated: "a few alternative rock and punk rock tracks" (alternative rock is 19%).
+
+**qwen2.5:3b, sample 2.** Tagline: "Rock Your Socks Off Progressive". Arc: The night begins with a mix of classic and modern progressive rock tracks, gradually shifting to a more subdued mood as the night progresses..
+
+> The karaoke playlist for the night is a diverse selection of progressive rock tracks, with a strong emphasis on angry moods and a median BPM of 123. The playlist, spanning from 1966 to 2026, features a mix of classic and modern progressive rock artists like Motorpsycho, Deep Purple, and Ozric Tentacles. The most popular tracks include 'Carry On Wayward Son' by Kansas and 'Eye In The Sky (1982)' by The Alan Parsons Project, with the latter having the highest YouTube views at 82,042,466. The night's energy arc is characterized by a slow decline.
+
+Review: Wrong: "the latter [Eye In The Sky] having the highest YouTube views at 82,042,466". Kansas, "Carry On Wayward Son", has the highest (196.7 million). 82,042,466 is the Alan Parsons total across tracks.
+
 ## Earlier sample (before artists and views were added)
 
 Facts, abridged: 99 tracks, years 2010 to 2019 (median 2013), median BPM 112 (p10 83, p90 152), tempo flat, energy falls, no clear order. Top genres: alternative rock 11%, psychedelic rock 8%, rock 8%. Moods: angry 40%, tender 24%, sad 22%, happy 13%.
