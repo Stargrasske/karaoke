@@ -2727,6 +2727,46 @@ def save_yt_playlist_items(yt_playlist_id: str, items: dict[str, str],
             c.close()
 
 
+def ensure_yt_video_views_schema(conn: Connection) -> None:
+    """YouTube view counts per video, from the yt-dlp scan (karaoke.youtube_views)."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS yt_video_views (
+            video_id   TEXT PRIMARY KEY,
+            views      BIGINT,
+            title      TEXT DEFAULT '',
+            error      TEXT DEFAULT '',
+            scanned_at DOUBLE PRECISION NOT NULL
+        )
+        """
+    )
+
+
+def save_yt_video_views(rows: list[tuple[str, Optional[int], str, str, float]],
+                        conn: Optional[Connection] = None) -> None:
+    """Upsert (video_id, views, title, error, scanned_at) rows. views is None on a failed scan."""
+    if not rows:
+        return
+    own = conn is None
+    c = conn or connect()
+    try:
+        ensure_yt_video_views_schema(c)
+        for video_id, views, title, error, scanned_at in rows:
+            c.execute(
+                """
+                INSERT INTO yt_video_views (video_id, views, title, error, scanned_at)
+                VALUES (%s, %s, %s, %s, %s)
+                ON CONFLICT (video_id) DO UPDATE SET views = EXCLUDED.views,
+                    title = EXCLUDED.title, error = EXCLUDED.error, scanned_at = EXCLUDED.scanned_at
+                """,
+                (video_id, views, title, error, scanned_at),
+            )
+        c.commit()
+    finally:
+        if own:
+            c.close()
+
+
 def get_saved_playlists(
     limit: int = 50,
     conn: Optional[Connection] = None,

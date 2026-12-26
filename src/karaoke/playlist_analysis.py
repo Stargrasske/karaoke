@@ -185,6 +185,23 @@ def facts(tracks: list[dict[str, Any]], name: Optional[str] = None) -> dict[str,
                             "guests": [{"artist": g, "tracks": c}
                                        for g, c in Counter(guests).most_common(5)]}
 
+    views = [(i, int(t["views"])) for i, t in enumerate(tracks) if t.get("views") is not None]
+    if views:
+        # YouTube view counts of the video each track uses (karaoke.youtube_views scan).
+        # They measure that recording (a cover or live take can have more), not the artist.
+        by_views = sorted(views, key=lambda iv: -iv[1])[:3]
+        artist_views: Counter[str] = Counter()
+        for i, v in views:
+            if tracks[i].get("artist"):
+                artist_views[_primary_artist(tracks[i]["artist"])] += v
+        out["popularity"] = {
+            "known": len(views),
+            "median_views": int(statistics.median(v for _, v in views)),
+            "top_tracks": [{"title": tracks[i].get("title") or "", "artist": tracks[i].get("artist") or "",
+                            "views": v} for i, v in by_views],
+            "top_artists": [{"artist": a, "views": v} for a, v in artist_views.most_common(3) if a],
+        }
+
     smooth = _key_smoothness([t.get("key") for t in tracks])
     if smooth is not None:
         out["key_smoothness"] = smooth
@@ -210,8 +227,11 @@ SYSTEM_PROMPT = (
     "Use ONLY the facts you are given. Mention a number, decade, genre or claim only if "
     "it appears in the facts; if a detail is not there, leave it out. If genres_known is 0, "
     "say the genre data is missing. Do not invent artists, songs, years or claims. "
-    "If the title's genre is not among the tags, say so plainly. Reply with a JSON object "
-    "with two keys: \"description\" (two or three plain sentences) and \"arc\" (one short "
+    "If the title's genre is not among the tags, say so plainly. If artists.top is given, "
+    "name the one or two artists with the most tracks. If popularity is given, name the "
+    "most-viewed track or artist, and say that the views are of the YouTube video the track "
+    "uses, not of the artist as a whole. Reply with a JSON object "
+    'with two keys: "description" (two or three plain sentences) and "arc" (one short '
     "phrase on how the night moves).")
 
 TAGLINE_PROMPT = (
@@ -279,12 +299,17 @@ def tagline(name: str, model: str = TAGLINE_MODEL, url: Optional[str] = None,
 
 def load_tracks(playlist_id: str, conn: Any) -> tuple[Optional[str], list[dict[str, Any]]]:
     """(playlist name, per-track rows in playlist order) for a saved playlist."""
+    from .localcache import ensure_yt_video_views_schema
+
+    ensure_yt_video_views_schema(conn)
+    conn.commit()  # the table must exist for the query below, even if it is brand new
     head = conn.execute("SELECT name FROM saved_playlists WHERE playlist_id = %s",
                         (playlist_id,)).fetchone()
     rows = conn.execute(
         """
         SELECT spt.artist, spt.title,
                a.bpm, a.energy, a.detected_key AS key,
+               (SELECT v.views FROM yt_video_views v WHERE v.video_id = spt.video_id) AS views,
                (SELECT y.year FROM track_year y WHERE y.track_id = spt.track_id
                   AND y.source <> 'title-remaster' ORDER BY y.noted_at DESC LIMIT 1) AS year,
                -- Same signal the Genre rules select by: the artist's top genre, with the

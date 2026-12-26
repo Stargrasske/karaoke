@@ -114,3 +114,20 @@ def test_artists_top_list_and_featuring_guests_come_from_the_credits():
 def test_no_artist_data_means_no_artist_facts():
     out = pa.facts([{"year": 1990}, {"year": 1991}])
     assert "artists" not in out and "featuring" not in out
+
+
+def test_popularity_names_the_most_viewed_tracks_and_artists():
+    tracks = [
+        {"artist": "A", "title": "x", "views": 100},
+        {"artist": "B", "title": "y", "views": 5000},
+        {"artist": "A feat. C", "title": "z", "views": 300},
+    ]
+    pop = pa.facts(tracks)["popularity"]
+    assert pop["known"] == 3
+    assert pop["top_tracks"][0] == {"title": "y", "artist": "B", "views": 5000}
+    assert pop["top_artists"][0] == {"artist": "B", "views": 5000}
+    assert pop["top_artists"][1] == {"artist": "A", "views": 400}
+
+
+def test_no_views_means_no_popularity_fact():
+    assert "popularity" not in pa.facts([{"artist": "A", "title": "x"}])
