@@ -83,6 +83,24 @@ drop-in remains `qwen3:4b-instruct`.
 the artist-rag benchmark; the small model's single error was a `chords` timeout,
 not a wrong answer. Report: `dj-models-20261129-165142-smart-playlists.{md,json}`.
 
+### Top four on suggest, on two lists (2026-12-26, balanced, AC)
+
+The four models with the highest recorded suggest scores in the screens above were run on one song each from `Decade: 1970s` (Kraftwerk, Europa Endlos) and `Genre: Progressive Rock` (Faust, Die Entscheidung): qwen3:4b-instruct (suggest 100%), llama3.2:3b (92%), hermes3:3b (88%) and ministral-3:3b (85%). `qwen2.5:3b`, the repository fallback, was added as the baseline; it has no recorded suggest score. Profile `balanced`, on AC. Report: `dj-models-20261226-230928-suggest-top4-70s-prog-balanced.{md,json}`.
+
+| model | facts | median TTFT | median total | GPU mem max |
+|---|---|---|---|---|
+| `qwen3:4b-instruct` | 100% (10/10) | 2.6 s | 4.7 s | 6.0 GiB |
+| `llama3.2:3b` | 100% (10/10) | 2.3 s | 4.6 s | 5.2 GiB |
+| `hermes3:3b` | 100% (10/10) | 2.2 s | 5.2 s | 5.1 GiB |
+| `ministral-3:3b` | 100% (10/10) | 4.3 s | 21.6 s | 6.3 GiB |
+| `qwen2.5:3b` | 100% (10/10) | 4.9 s | 7.7 s | 4.3 GiB |
+
+Every suggest pick resolved to a library track other than the playing one. Read this table with its limits:
+
+- Two tracks is too few to separate the models. All five are perfect, so this run does not rank accuracy. It shows that each model handles these two lists, and gives speed on them.
+- Answer length was not recorded in this run, so the speed figures are not compared at equal length. `ministral-3:3b` is the slowest on total time (21.6 s median), and its suggest answer took 24 to 32 s on the two tracks.
+- Faust has one listed member (Rudolf Sosna), so its artist question checks one name. Kraftwerk's artist question has five members.
+
 ### Setting the default
 
 ```bash
