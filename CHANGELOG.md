@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.13.0 — Live audio-reactive visualizer, host TLS & blue/green kind upgrade
 
 ### Live audio-reactive stage & dashboard visualizer
 

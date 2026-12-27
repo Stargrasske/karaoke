@@ -285,6 +285,23 @@ def embedded_mood():
       #stage-container, #canvas-wrap { width: 100%; height: 100%; }
       #canvas-wrap { padding: 0; border: 0; border-radius: 0; }
       #mood-canvas { width: 100%; height: 100%; max-width: none; max-height: none; border-radius: 0; }
+      #canvas-mode-switch {
+        top: 6px;
+        left: 6px;
+        right: 6px;
+        max-width: calc(100% - 12px);
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 2px;
+        padding: 3px;
+        border-radius: 12px;
+      }
+      .cmode-pill {
+        font-size: 9px;
+        letter-spacing: 0.02em;
+        padding: 3px 6px;
+      }
       #chord-overlay { left: 10px; bottom: 10px; }
       #chord-name { font-size: clamp(28px, 14vw, 52px); }
       #chord-roman { font-size: 14px; }
