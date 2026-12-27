@@ -288,6 +288,164 @@ Review: Unsupported: "one of the most performed tracks". Overstated: "a few alte
 
 Review: Wrong: "the latter [Eye In The Sky] having the highest YouTube views at 82,042,466". Kansas, "Carry On Wayward Son", has the highest (196.7 million). 82,042,466 is the Alan Parsons total across tracks.
 
+## Write-up benchmark v2: claims variant (text reviewed)
+
+The same two lists and five models, two samples each, description only. The v2 variant does not hand the model the facts. Code computes each claim as one plain line: counts, decade and genre shares, a "majority" or "largest" word only when the rule allows it, ties named as ties, and the figures exactly as they appear in the data. The model writes two or three sentences from those lines, with a JSON schema enforced by Ollama. Raw output: `writeup_bench_v2.json` in the scratch folder. Every output was read against the claim lines. AI-generated; not for publication without review.
+
+Scores, v1 (facts prompt) against v2 (claims prompt), 20 outputs each:
+
+| | v1 facts | v2 claims |
+|---|---|---|
+| outputs with a number not in the claim lines | 10 of 20 | 2 of 20 (both are correct restatements, see the notes) |
+| outputs with an empty arc field | 4 of 20 | 0 of 20 |
+| arc field (energy and tempo) matches the data | not scored in v1 review | 10 of 20 right, 10 wrong or vague |
+
+Timing, median seconds per description: 
+
+| model | v2 claims median (range) | v1 facts median, earlier run |
+|---|---|---|
+| qwen3:4b-instruct | 22.6 s (20.5 to 30.1) | 50.9 s |
+| llama3.2:3b | 8.1 s (4.2 to 14.0) | 25.2 s |
+| hermes3:3b | 8.8 s (8.5 to 20.6) | 35.1 s |
+| ministral-3:3b | 14.9 s (10.1 to 17.2) | 30.7 s |
+| qwen2.5:3b | 10.9 s (7.9 to 17.5) | 31.2 s |
+
+The v2 run used the power-saver profile; the v1 run used balanced, so the two columns are not directly comparable. The v2 times are on power-saver for the same models in the same session, so compare them with each other.
+
+What the review found, by model (four outputs each):
+
+- qwen3:4b-instruct: no wrong claim, no invented content, arc right in all four. The cleanest result on both lists.
+- llama3.2:3b: arc wrong in three of four. "Ordered randomly" in two. One wrong claim ("top three tracks shared by three artists"). Its "60 years" is correct arithmetic.
+- hermes3:3b: a wrong claim in all four outputs. It joins the decade to the genre, or calls progressive rock the majority.
+- ministral-3:3b: no wrong figure. Four outputs with wording problems: "averaging", "deliberately", "dominating", and flourish arcs. Markdown bold in three.
+- qwen2.5:3b: energy wrong in three of four (it says steady or building when energy falls). Invented content in both Progressive Rock outputs.
+
+The arc field is the weak point across the models. It is still model-written, and it is the field the models most often get wrong. The next change is to compute the arc in code from the tempo and energy claims, so the model only writes the description.
+
+#### Decade: 1970s
+
+**qwen3:4b-instruct, sample 1.** Arc: energy falls across the night. Time: 21.6 s.
+
+> The playlist has 99 tracks, all from the 1970s, with a median year of 1976. Tracks span a median tempo of 123 BPM, from 92 to 152 BPM in the 10th to 90th percentile, and tempo stays flat across the night. The top tags are progressive rock at 12%, rock at 11%, and hard rock at 8%, with no single genre reaching half the tracks. Queen has the most viewed track with 2,129,048,516 views, and their summed video views are highest at that number.
+
+Review: Clean. Every figure and claim matches; arc right.
+
+**qwen3:4b-instruct, sample 2.** Arc: energy falls across the night. Time: 20.5 s.
+
+> The playlist has 99 tracks, all from the 1970s, with a median tempo of 123 BPM and a range from 92 to 152 BPM. No single genre reaches half the tracks, with progressive rock at 12%, rock at 11%, and hard rock at 8%. The most-viewed track is Bohemian Rhapsody by Queen, with 2,129,048,516 views, and Queen's summed video views are highest at that number. The order does not follow year, tempo, or energy, and mood ranges from happy 37% to angry 34%.
+
+Review: Clean. Arc right.
+
+**llama3.2:3b, sample 1.** Arc: Unpredictable. Time: 14.0 s.
+
+> The playlist has 99 tracks, with 100% from the 1970s, and a median tempo of 123 BPM. The energy falls across the night, with a mood of happy 37% and angry 34%. The top tracks are shared by multiple artists, with the most-viewed track being Bohemian Rhapsody by Queen.
+
+Review: Arc "Unpredictable" contradicts the energy claim (energy falls). "Shared by multiple artists" is vague for a five-way tie.
+
+**llama3.2:3b, sample 2.** Arc: Ebb and Flow. Time: 8.5 s.
+
+> The playlist features 99 tracks from the 1970s, with a median tempo of 123 BPM and a tempo range of 92 to 152 BPM. The energy levels decrease across the night, but the tracks are ordered randomly. The top artists include Michael Jackson, Bee Gees, Frank Zappa, and Pink Floyd, with the most popular track being Bohemian Rhapsody by Queen.
+
+Review: "Ordered randomly" goes beyond the claim (the order does not follow year, tempo or energy). Arc "Ebb and Flow" contradicts the fall.
+
+**hermes3:3b, sample 1.** Arc: A steady karaoke night with a consistent tempo and energy.. Time: 20.6 s.
+
+> The playlist contains 99 tracks all from the 1970s decade. Most tracks are progressive rock, rock, and hard rock with a majority (100%) being from the 1970s. The median tempo is 123 BPM with a range of 92 to 152 BPM, and the energy levels stay flat throughout the night. Enjoy a happy and slightly angry mood with 37% happy tracks and 34% angry tracks. The playlist features 85 different artists, with a top count of 2 tracks each for Michael Jackson, Bee Gees, Frank Zappa, Pink Floyd, and Kiss. The most-viewed track is 'Bohemian Rhapsody' by Queen, with 2,129,048,516 views of its YouTube video.
+
+Review: Wrong: "Most tracks are progressive rock, rock and hard rock" (12%, 11%, 8%; no majority). Arc "energy levels stay flat" is wrong.
+
+**hermes3:3b, sample 2.** Arc: A steady journey through the decades of 1970s music, with a gradual energy decline.. Time: 8.8 s.
+
+> The playlist contains 99 tracks all from the 1970s decade. Most tracks are progressive rock, rock, or hard rock with a top tag distribution of 12% progressive rock, 11% rock, and 8% hard rock. The mood is predominantly happy with 37% of tracks and slightly angry with 34% of the tracks.
+
+Review: Wrong: "Most tracks are progressive rock, rock, or hard rock". "Predominantly happy" overstates 37%.
+
+**ministral-3:3b, sample 1.** Arc: Flat beats, then a slow decline in fire. Time: 17.2 s.
+
+> This playlist features **99 tracks** spanning the **1970s**, with tracks chosen from **1970 to 1979**, averaging the median year **1976**. The songs vary in tempo from **92 to 152 BPM**, keeping a **flat tempo** throughout the night while the **energy drops** as the evening progresses, though the order does not prioritize year, tempo, or energy.
+
+Review: No wrong figure. "Averaging the median year" misuses the word. Arc "a slow decline in fire" is a flourish. Markdown bold.
+
+**ministral-3:3b, sample 2.** Arc: Upbeat to downtempo. Time: 10.1 s.
+
+> The playlist boasts 99 tracks spanning 1970–1979, with a median year of 1976 and a tempo averaging 123 BPM (ranging from 92 to 152). Though all tracks are from the 1970s, moods are mixed—happy at 37% and angry at 34%—and energy deliberately declines over the night.
+
+Review: No wrong figure. "Energy deliberately declines" invents an intent. Arc right.
+
+**qwen2.5:3b, sample 1.** Arc: The night starts with a mix of diverse songs and gradually builds up energy as the evening progresses.. Time: 11.3 s.
+
+> This night’s karaoke playlist features a majority of tracks from the 1970s, with a consistent 123 BPM throughout, ensuring a steady energy level. The playlist avoids a genre-centric approach, mixing a diverse array of artists and songs that span various moods and tempos.
+
+Review: Wrong: "maintaining a steady energy level" (energy falls). Arc "builds up energy" is wrong.
+
+**qwen2.5:3b, sample 2.** Arc: As the night progresses, the energy will remain steady, allowing for a diverse selection of songs that cater to various moods and genres.. Time: 7.9 s.
+
+> Our karaoke playlist features tracks from the 1970s, with a median tempo of 123 BPM and a flat order across the night. With no single genre dominating, we aim to keep the energy and mood lively for our guests, with a focus on progressive rock, rock, and hard rock.
+
+Review: Wrong: "energy will remain steady" (energy falls). "A flat order" misreads the order claim.
+
+#### Genre: Progressive Rock
+
+**qwen3:4b-instruct, sample 1.** Arc: energy falls. Time: 30.1 s.
+
+> The playlist has 99 tracks, spanning from 1966 to 2026 with a median year of 2000. The 1970s have the largest share of tracks at 25%, and no single genre reaches half the tracks, with progressive rock at 34%, alternative rock at 19%, and psychedelic rock at 6%. Median tempo is 123 BPM, with 96 to 162 BPM covering the 10th to 90th percentile, and tempo stays flat across the night. The most-viewed track is Carry on Wayward Son by Kansas, with 196,697,380 views, and Kansas has the highest summed video views at 196,697,380. There are 72 different artists, with three sharing the top count of 3 tracks, including Motorpsycho, Deep Purple, and Ozric Tentacles. The mood is angry at 46% and tender at 26%, and the order does not follow year, tempo, or energy.
+
+Review: Clean. Kansas as summed-views leader is right. Arc right.
+
+**qwen3:4b-instruct, sample 2.** Arc: tempo stays flat, energy falls. Time: 23.7 s.
+
+> The playlist has 99 tracks, spanning from 1966 to 2026 with a median year of 2000. The 1970s have the largest share of tracks at 25%, and no single genre reaches half the tracks, with progressive rock at 34%, alternative rock at 19%, and psychedelic rock at 6%. Median tempo is 123 BPM, with 96 to 162 BPM covering the 10th to 90th percentile, and tempo remains flat across the night while energy falls. Kansas has the most-viewed track with 196,697,380 views, and the sum of its video views is highest at 196,697,380. The top count is 3 tracks, shared by Motorpsycho, Deep Purple and Ozric Tentacles, and there are 72 different artists. Mood is mostly angry at 46%, with tender at 26%.
+
+Review: Clean. Arc right.
+
+**llama3.2:3b, sample 1.** Arc: Building to a climax. Time: 7.7 s.
+
+> The playlist features 99 tracks spanning 60 years, with 25% of tracks from the 1970s. The tempo remains constant throughout, influenced by a mix of 46% angry and 26% tender moods. The top three tracks are shared by three artists, with the most-viewed track being Carry on Wayward Son by Kansas.
+
+Review: "Spanning 60 years" is correct arithmetic (1966 to 2026) but not a claim line, so the number check flags it. Wrong: "top three tracks shared by three artists" (it is the artist count). Arc "Building to a climax" is wrong. (number check flags 60)
+
+**llama3.2:3b, sample 2.** Arc: Decline. Time: 4.2 s.
+
+> The playlist features 99 tracks spanning 1966 to 2026, with a median tempo of 123 BPM. The energy levels decrease throughout the night. The tracks are ordered randomly.
+
+Review: "Ordered randomly" goes beyond the claim. Arc "Decline" right.
+
+**hermes3:3b, sample 1.** Arc: A slow and steady journey through the night's playlist, with a consistent tempo and a gradually diminishing energy level.. Time: 8.5 s.
+
+> The playlist contains 99 tracks, primarily featuring 1970s progressive rock and alternative rock with a diverse range of years from 1966 to 2026. The median tempo is 123 BPM with a range of 96 to 162 BPM, and the energy level decreases throughout the night.
+
+Review: Wrong: "primarily featuring 1970s progressive rock" joins the decade (25%) to the genre (34%). Arc right.
+
+**hermes3:3b, sample 2.** Arc: A slow-burning, tender progressive rock journey through the decades. Time: 8.7 s.
+
+> The playlist contains 99 tracks, mostly featuring 1970s progressive rock and alternative rock with 25% tracks from the 1970s. The median tempo is 123 BPM with a range of 96 to 162 BPM. The playlist has 72 artists, with Kansas having the most-viewed YouTube video for their track 'Carry on Wayward Son', which has garnered 196,697,380 views.
+
+Review: Same conflation ("mostly featuring 1970s progressive rock"). "Tender progressive rock journey" invents a mood. Arc "slow-burning, tender" is not supported.
+
+**ministral-3:3b, sample 1.** Arc: Smooth tempo, shifting anger. Time: 16.9 s.
+
+> The playlist features **99 tracks** spanning from **1966 to 2026**, with a **median year of 2000**. The 1970s hold **25% of the tracks**, while no single genre reaches **half** of the collection, with **progressive rock** at **34%** and **angry** or **tender** moods dominating at **46%** and **26%** respectively. The energy **falls** as the night progresses, and the tempo remains **flat** across the session.
+
+Review: Overstated: "angry or tender moods dominating" (46% and 26%). Figures right. Markdown bold.
+
+**ministral-3:3b, sample 2.** Arc: dramatic descent into raw energy. Time: 13.0 s.
+
+> The playlist spans **99 tracks** from **1966 to 2026**, with a median year of **2000**. The **1970s** contribute the **largest share** of tracks at **25%**, while **progressive rock** makes up **34%** of the top tags, but no single genre exceeds half the selection. The energy **falls** across the night, though tempo remains **flat** at a median of **123 BPM** (ranging from **96 to 162 BPM** per the 10th–90th percentiles).
+
+Review: Figures right. Arc "dramatic descent into raw energy" is a flourish. Markdown bold.
+
+**qwen2.5:3b, sample 1.** Arc: The night starts with a mix of classic rock from the 1970s and progresses through various genres, ending with a balanced mix of angry and tender moods to keep the energy level consistent and engaging for the audience.. Time: 17.5 s.
+
+> Our karaoke playlist spans from 1966 to 2026, with a mix of various decades and genres, ensuring a diverse selection that caters to a wide range of tastes. The playlist features tracks from the 1970s with the largest share, maintaining a steady tempo of 123 BPM throughout the night, and covers progressive rock, alternative rock, and psychedelic rock. The energy and mood of the tracks are balanced, with a mix of angry and tender moods, making it suitable for a night that moves with a moderate to high energy, depending on the genre and mood of the songs.
+
+Review: Invented: "classic rock from the 1970s", "ending with a balanced mix", "moderate to high energy". None is in the claims.
+
+**qwen2.5:3b, sample 2.** Arc: The night will start with a mix of classic and contemporary music, gradually shifting towards more experimental and alternative genres as the night progresses, culminating in a tender mood with a few tender tracks.. Time: 10.5 s.
+
+> Our playlist spans a wide range of years from 1966 to 2026, with the 1970s accounting for the most tracks at 25%. With a median tempo of 123 BPM, the playlist maintains a consistent energy throughout the night, making it perfect for a night of diverse music and mood. The playlist features progressive rock, alternative rock, and psychedelic rock, with no single genre comprising more than 50% of the tracks.
+
+Review: Invented: "gradually shifting towards experimental", "culminating in a tender mood". Wrong: "consistent energy" (energy falls). The 50% is a correct restatement of "no single genre reaches half". (number check flags 50%)
+
 ## Earlier sample (before artists and views were added)
 
 Facts, abridged: 99 tracks, years 2010 to 2019 (median 2013), median BPM 112 (p10 83, p90 152), tempo flat, energy falls, no clear order. Top genres: alternative rock 11%, psychedelic rock 8%, rock 8%. Moods: angry 40%, tender 24%, sad 22%, happy 13%.

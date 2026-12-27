@@ -208,7 +208,105 @@ def facts(tracks: list[dict[str, Any]], name: Optional[str] = None) -> dict[str,
     return out
 
 
-def _ollama_chat(model: str, system: str, user: str, url: str, timeout: float) -> str:
+def _pct(share: float) -> str:
+    return f"{round(share * 100)}%"
+
+
+def _listed(names: list[str]) -> str:
+    """'A', 'A and B', 'A, B and C'."""
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def claims(f: dict[str, Any]) -> list[str]:
+    """Plain claims computed in code, one per line. The write-up model may only phrase these.
+
+    Comparative words are chosen here, not by the model: "largest" needs a single leader,
+    "majority" needs more than half, and a tie is said as a tie. Figures are written
+    exactly as they will be checked, so a rephrased number is an error the checker sees.
+    """
+    if not f.get("tracks"):
+        return []
+    out = [f"The playlist has {f['tracks']} tracks."]
+    y = f.get("years")
+    if y:
+        out.append(f"Years run from {y['min']} to {y['max']}, median {y['median']}.")
+        decades = f.get("decades", {})
+        if decades:
+            top_d, top_s = max(decades.items(), key=lambda kv: kv[1])
+            if top_s > 0.5:
+                out.append(f"A majority ({_pct(top_s)}) of tracks are from the {top_d}.")
+            else:
+                out.append(f"The {top_d} have the largest share of tracks, {_pct(top_s)}.")
+    if f.get("bpm"):
+        b = f["bpm"]
+        out.append(f"Median tempo {b['median']} BPM; 10th to 90th percentile {b['p10']} to {b['p90']} BPM.")
+    if f.get("tempo_arc"):
+        out.append(f"Tempo {f['tempo_arc']} across the night." if f["tempo_arc"] != "flat"
+                   else "Tempo stays flat across the night.")
+    if f.get("energy_arc"):
+        out.append(f"Energy {f['energy_arc']} across the night." if f["energy_arc"] != "flat"
+                   else "Energy stays flat across the night.")
+    if f.get("sorted_by", "").startswith("no clear order"):
+        out.append("The order does not follow year, tempo or energy.")
+    elif f.get("sorted_by"):
+        out.append(f"The order follows {f['sorted_by'].split(' (')[0]} ({f['sorted_by'].split('(')[1].split(',')[0]}).")
+    if f.get("genres_known") == 0:
+        out.append("Genre data is missing for this playlist.")
+    if f.get("genres"):
+        out.append("Top tags: " + ", ".join(f"{g['genre']} {_pct(g['share'])}"
+                                            for g in f["genres"][:3]) + ".")
+    if f.get("genres") and f["genres"][0]["share"] > 0.5:
+        out.append(f"A majority of tracks are {f['genres'][0]['genre']}.")
+    elif f.get("genres"):
+        out.append("No single genre reaches half the tracks.")
+    if f.get("title_genre_in_top_tags") is False:
+        out.append(f"The title's genre, {f['title_genre']}, is not among the top tags.")
+    if f.get("moods"):
+        out.append("Mood: " + ", ".join(f"{m['mood']} {_pct(m['share'])}" for m in f["moods"][:2]) + ".")
+    a = f.get("artists")
+    if a:
+        out.append(f"{a['distinct']} different artists.")
+        top = a["top"]
+        if top:
+            lead = top[0]["tracks"]
+            leaders = [t["artist"] for t in top if t["tracks"] == lead]
+            if len(leaders) == 1:
+                out.append(f"{leaders[0]} has the most tracks, {lead}.")
+            else:
+                out.append(f"The top count is {lead} tracks, shared by {_listed(leaders)}.")
+    fe = f.get("featuring")
+    if fe and fe["tracks"]:
+        guests = ", ".join(g["artist"] for g in fe["guests"][:3])
+        out.append(f"{fe['tracks']} tracks credit a featured guest; guests include {guests}.")
+    p = f.get("popularity")
+    if p:
+        t = p["top_tracks"][0]
+        out.append(f"The most-viewed track is {t['title']} by {t['artist']}, "
+                   f"{t['views']:,} views of its YouTube video.")
+        if p["top_artists"]:
+            ta = p["top_artists"][0]
+            out.append(f"Summed video views of its tracks are highest for {ta['artist']}, {ta['views']:,}.")
+    return out
+
+
+CLAIMS_PROMPT = (
+    "You write a short note about a karaoke playlist for the people running the night. "
+    "The user message lists verified claims, one per line. Write two or three plain sentences "
+    "using only those claims. Copy every number exactly as written. Do not add a claim, a "
+    "comparison or a word such as most, largest or majority unless the claims say it. "
+    "Reply as a JSON object with two keys: description (the sentences) and arc (one short "
+    "phrase on how the night moves, taken from the energy or tempo claim)."
+)
+
+DESCRIBE_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"description": {"type": "string"}, "arc": {"type": "string"}},
+    "required": ["description", "arc"],
+}
+
+
+def _ollama_chat(model: str, system: str, user: str, url: str, timeout: float,
+                 fmt: Optional[dict[str, Any]] = None) -> str:
     payload = {
         "model": model,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}],
@@ -216,6 +314,8 @@ def _ollama_chat(model: str, system: str, user: str, url: str, timeout: float) -
         "think": False,  # qwen3 models otherwise spend the budget on reasoning
         "options": {"num_predict": 400, "temperature": 0.4},
     }
+    if fmt is not None:
+        payload["format"] = fmt  # Ollama constrains the reply to this JSON schema
     req = urllib.request.Request(f"{url}/api/chat", data=json.dumps(payload).encode("utf-8"),
                                  headers={"Content-Type": "application/json"}, method="POST")
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -257,16 +357,26 @@ def _base_url(url: Optional[str]) -> str:
 
 
 def describe(playlist_facts: dict[str, Any], model: str = WRITE_UP_MODEL,
-             url: Optional[str] = None, timeout: float = 120.0) -> dict[str, Any]:
-    """Facts-based description and arc from the write-up model. {} if Ollama is unreachable."""
+             url: Optional[str] = None, timeout: float = 120.0,
+             variant: str = "facts") -> dict[str, Any]:
+    """Description and arc from the write-up model. {} if Ollama is unreachable.
+
+    variant "facts": the facts as JSON, free prompt (the original).
+    variant "claims": computed claim lines, schema-constrained JSON reply.
+    """
     try:
-        text = _ollama_chat(model, SYSTEM_PROMPT, json.dumps(playlist_facts, indent=1),
-                            _base_url(url), timeout)
+        if variant == "claims":
+            text = _ollama_chat(model, CLAIMS_PROMPT, "\n".join(claims(playlist_facts)),
+                                _base_url(url), timeout, fmt=DESCRIBE_SCHEMA)
+        else:
+            text = _ollama_chat(model, SYSTEM_PROMPT, json.dumps(playlist_facts, indent=1),
+                                _base_url(url), timeout)
     except Exception as exc:  # network or model errors: the facts still stand alone
         log.warning("playlist analysis: Ollama write-up skipped: %s", exc)
         return {}
     out = _parse_reply(text)
     out["model"] = model
+    out["variant"] = variant
     out["ai_generated"] = True
     return out
 

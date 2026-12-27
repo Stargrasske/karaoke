@@ -131,3 +131,47 @@ def test_popularity_names_the_most_viewed_tracks_and_artists():
 
 def test_no_views_means_no_popularity_fact():
     assert "popularity" not in pa.facts([{"artist": "A", "title": "x"}])
+
+
+def test_claims_say_a_tie_as_a_tie_and_only_name_a_unique_leader():
+    tied = {"tracks": 6, "artists": {"distinct": 4, "top": [
+        {"artist": "A", "tracks": 2}, {"artist": "B", "tracks": 2}, {"artist": "C", "tracks": 2}]}}
+    lines = pa.claims(tied)
+    assert "The top count is 2 tracks, shared by A, B and C." in lines
+    assert not any("has the most tracks" in x for x in lines)
+    solo = {"tracks": 6, "artists": {"distinct": 4, "top": [
+        {"artist": "A", "tracks": 3}, {"artist": "B", "tracks": 1}]}}
+    assert "A has the most tracks, 3." in pa.claims(solo)
+
+
+def test_majority_is_only_said_above_half():
+    genre = {"tracks": 10, "genres_known": 10,
+             "genres": [{"genre": "rock", "share": 0.4}, {"genre": "pop", "share": 0.3}]}
+    lines = pa.claims(genre)
+    assert "No single genre reaches half the tracks." in lines
+    assert not any("majority" in x for x in lines)
+    genre["genres"][0]["share"] = 0.6
+    assert "A majority of tracks are rock." in pa.claims(genre)
+
+
+def test_claims_carry_the_figures_exactly_as_computed():
+    f = {"tracks": 3, "popularity": {"top_tracks": [
+        {"title": "Song", "artist": "Band", "views": 2129048516}], "top_artists": [
+        {"artist": "Band", "views": 2129048516}]}}
+    lines = pa.claims(f)
+    assert any("2,129,048,516 views" in x for x in lines)
+
+
+def test_claims_variant_sends_claim_lines_and_the_json_schema(monkeypatch):
+    seen = {}
+
+    def fake(model, system, user, url, timeout, fmt=None):
+        seen.update(system=system, user=user, fmt=fmt)
+        return '{"description": "ok.", "arc": "flat."}'
+
+    monkeypatch.setattr(pa, "_ollama_chat", fake)
+    f = {"tracks": 5, "years": {"known": 5, "min": 1970, "max": 1979, "median": 1976}}
+    out = pa.describe(f, model="m", variant="claims")
+    assert seen["fmt"] == pa.DESCRIBE_SCHEMA
+    assert seen["user"] == "\n".join(pa.claims(f))
+    assert out["variant"] == "claims" and out["description"] == "ok." and out["arc"] == "flat."
