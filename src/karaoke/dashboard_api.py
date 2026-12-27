@@ -298,34 +298,78 @@ def embedded_mood():
     return html[:start] + html[end:]
 
 
+# The artwork bytes per art_url, so the card keeps its cover while the stage API is slow.
+_artwork_cache: dict[str, tuple[bytes, str]] = {}
+_ARTWORK_CACHE_MAX = 8
+_ART_MAX_BYTES = 10 * 1024 * 1024
+
+
+def _remember_artwork(art_url: str, content: bytes, media_type: str) -> None:
+    _artwork_cache[art_url] = (content, media_type)
+    while len(_artwork_cache) > _ARTWORK_CACHE_MAX:
+        _artwork_cache.pop(next(iter(_artwork_cache)))
+
+
+def _image_type(content: bytes) -> Optional[str]:
+    """The image type from the bytes' signature, or None when they are not a PNG, JPEG or WebP."""
+    if content.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if content.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if content.startswith(b"RIFF") and content[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _read_local_art(art_url: str) -> Optional[bytes]:
+    """The bytes of a player's art file on this host (a file:// URL or an absolute path), or None."""
+    from urllib.parse import unquote, urlparse
+
+    path = unquote(urlparse(art_url).path) if art_url.startswith("file://") else art_url
+    try:
+        if not os.path.isabs(path) or not os.path.isfile(path) or os.path.getsize(path) > _ART_MAX_BYTES:
+            return None
+        with open(path, "rb") as fh:
+            return fh.read()
+    except OSError:
+        return None
+
+
+async def _fetch_art(art_url: str) -> Optional[bytes]:
+    """The artwork bytes for an art_url: fetched directly when it is http(s), else read from this host."""
+    if art_url.startswith(("http://", "https://")):
+        try:
+            async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
+                r = await client.get(art_url)
+                r.raise_for_status()
+                return r.content if len(r.content) <= _ART_MAX_BYTES else None
+        except httpx.HTTPError:
+            return None
+    return _read_local_art(art_url)
+
+
 @app.get("/api/players/artwork")
 async def player_artwork():
-    """Serve current player artwork over HTTP, including host-local MPRIS files."""
+    """Serve the playing track's artwork.
+
+    The art_url comes from the newest stage state this process holds, which the dashboard's open stage stream keeps
+    current, so the stage API is not asked here. The bytes are read from the player's file on this host, or fetched
+    from an http(s) URL, and kept per art_url. Only image bytes are sent.
+    """
     from fastapi.responses import Response
 
-    async with httpx.AsyncClient(timeout=5.0, follow_redirects=True) as client:
-        try:
-            state = await client.get(f"{CTRL_API_URL}/api/stage/state")
-            state.raise_for_status()
-            art_url = state.json().get("art_url")
-            if not art_url:
-                raise HTTPException(status_code=404, detail="No current artwork")
-            # Only the current player's URL is accepted, never a client-supplied file path.
-            image = await client.get(f"{CTRL_API_URL}/api/mood-cover-image", params={"art_url": art_url})
-            image.raise_for_status()
-            content = image.content
-            media_type = image.headers.get("content-type", "application/octet-stream")
-            if content.startswith(b"\x89PNG\r\n\x1a\n"):
-                media_type = "image/png"
-            elif content.startswith(b"\xff\xd8\xff"):
-                media_type = "image/jpeg"
-            elif content.startswith(b"RIFF") and content[8:12] == b"WEBP":
-                media_type = "image/webp"
-            if not media_type.startswith("image/"):
-                raise HTTPException(status_code=502, detail="Artwork is not an image")
-            return Response(content, media_type=media_type, headers={"Cache-Control": "no-store"})
-        except httpx.HTTPError as exc:
-            raise HTTPException(status_code=502, detail="Artwork unavailable") from exc
+    state = _stage_state_fresh() or dict(_stage_state_last)
+    art_url = state.get("art_url") if state else None
+    if not art_url:
+        raise HTTPException(status_code=404, detail="No current artwork")
+    if art_url not in _artwork_cache:
+        content = await _fetch_art(art_url)
+        media_type = _image_type(content) if content else None
+        if content is None or media_type is None:
+            raise HTTPException(status_code=404, detail="Artwork unavailable")
+        _remember_artwork(art_url, content, media_type)
+    content, media_type = _artwork_cache[art_url]
+    return Response(content, media_type=media_type, headers={"Cache-Control": "no-store"})
 
 
 @app.get("/api/mood-feeling-image")
@@ -339,12 +383,14 @@ async def proxy_mood_feeling_image(mood: str = "neutral"):
 
 
 @app.get("/api/mood-cover-image")
-async def proxy_mood_cover_image(mood: str = "neutral", art_url: Optional[str] = None):
+async def proxy_mood_cover_image(mood: str = "neutral", art_url: Optional[str] = None, library: bool = True):
     async with httpx.AsyncClient(timeout=5.0) as client:
         try:
             url = f"{CTRL_API_URL}/api/mood-cover-image?mood={mood}"
             if art_url:
                 url += f"&art_url={urllib.parse.quote(art_url)}"
+            if not library:
+                url += "&library=0"
             r = await client.get(url)
             if r.status_code >= 400:
                 # Do not relay an error body as an image: the browser shows a broken cover.
@@ -1267,18 +1313,58 @@ async def queue_song(body: SongActionPayload):
         return {"status": "error", "error": str(e)}
 
 
+# The newest stage state this process holds. The dashboard's open stage stream keeps it current.
+_stage_state_last: dict[str, Any] = {}
+_stage_state_at = 0.0
+_STAGE_STATE_FRESH_S = 5.0   # served as it is
+_STAGE_STATE_KEEP_S = 30.0   # served as "stale" while the stage API cannot answer
+
+
+def _remember_stage_state(data: dict[str, Any]) -> None:
+    global _stage_state_at
+    _stage_state_last.clear()
+    _stage_state_last.update(data)
+    _stage_state_at = time.time()
+
+
+def _stage_state_fresh() -> Optional[dict[str, Any]]:
+    if _stage_state_last and time.time() - _stage_state_at < _STAGE_STATE_FRESH_S:
+        return dict(_stage_state_last)
+    return None
+
+
+def _note_stage_line(line: str) -> None:
+    if not line.startswith("data:"):
+        return
+    try:
+        data = json.loads(line[5:])
+    except ValueError:
+        return
+    if isinstance(data, dict) and "artist" in data:
+        _remember_stage_state(data)
+
+
 @app.get("/api/stage/state")
 async def get_stage_state():
-    """Proxy live stage/playback/prompter state from :8765."""
-    async with httpx.AsyncClient(timeout=2.0) as client:
+    """Proxy live stage/playback/prompter state from :8765.
+
+    The newest state from the stage stream is served while it is fresh. Otherwise the stage API is asked; when it
+    is slow, the last state it gave is served (up to _STAGE_STATE_KEEP_S, marked "stale") rather than the standby.
+    """
+    fresh = _stage_state_fresh()
+    if fresh is not None:
+        return fresh
+    async with httpx.AsyncClient(timeout=6.0) as client:
         try:
             r = await client.get(f"{CTRL_API_URL}/api/stage/state")
             if r.status_code == 200:
                 data = r.json()
-                # Attach Wikimedia/Wikidata image url if available
+                _remember_stage_state(data)
                 return data
         except Exception as e:
             _log.debug("Ctrl API unreachable: %s", e)
+    if _stage_state_last and time.time() - _stage_state_at < _STAGE_STATE_KEEP_S:
+        return {**_stage_state_last, "stale": True}
     return {
         "artist": "Karaoke Standby",
         "title": "Waiting for playback...",
@@ -1303,6 +1389,7 @@ async def get_stage_stream():
                 async with client.stream("GET", f"{CTRL_API_URL}/api/stage/stream") as resp:
                     async for line in resp.aiter_lines():
                         if line:
+                            _note_stage_line(line)
                             yield f"{line}\n\n"
             except Exception as e:
                 yield f"data: {json.dumps({'status': 'disconnected', 'error': str(e)})}\n\n"

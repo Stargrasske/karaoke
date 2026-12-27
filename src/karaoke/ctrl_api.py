@@ -1559,8 +1559,11 @@ def get_mood_still(mood: str = "neutral", energy: Optional[float] = None,
     return Response(content=data, media_type="image/png")
 
 @app.get("/api/mood-cover-image")
-def get_mood_cover_image(mood: str = "neutral", art_url: Optional[str] = None):
-    """Return the active song album cover, or a mood-matched cached cover from the library."""
+def get_mood_cover_image(mood: str = "neutral", art_url: Optional[str] = None, library: bool = True):
+    """Return the active song album cover, or a mood-matched cached cover from the library.
+
+    library=0 keeps to the active song: when its art cannot be read this is a 404, never a library cover.
+    """
     import os, random
     from fastapi.responses import FileResponse, RedirectResponse
     from urllib.parse import urlparse, unquote
@@ -1607,6 +1610,8 @@ def get_mood_cover_image(mood: str = "neutral", art_url: Optional[str] = None):
             except Exception:
                 pass
 
+    if not library:
+        raise HTTPException(status_code=404, detail="No current artwork")
     pool = moodframe.art_pool()
     if pool:
         try:
