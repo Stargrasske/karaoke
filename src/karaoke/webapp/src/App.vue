@@ -18,7 +18,7 @@
         <span class="health-pill" :class="{ online: health.mcp_api_8888 }" title="Similarity & MCP (:8888)">
           <span class="dot"></span> :8888 Graph
         </span>
-        <span class="health-pill" :class="{ online: health.opensearch_9200 }" title="OpenSearch Cache (:9200)">
+        <span class="health-pill" :class="{ online: health.opensearch_9200, warn: health.opensearch_status === 'yellow' }" :title="'OpenSearch Cache (:9200) · cluster ' + (health.opensearch_status || 'checking')">
           <span class="dot"></span> :9200 OpenSearch
         </span>
         <span class="health-pill" :class="{ online: health.ollama_11434 }" title="Ollama AI DJ (:11434)">
@@ -523,6 +523,16 @@ onBeforeUnmount(() => {
 .health-pill.online .dot {
   background: #10b981;
   box-shadow: 0 0 6px #10b981;
+}
+
+/* Reachable but the cluster is yellow (replicas unplaced): serving, so not red. */
+.health-pill.online.warn {
+  border-color: rgba(245, 158, 11, 0.55);
+}
+
+.health-pill.online.warn .dot {
+  background: #f59e0b;
+  box-shadow: 0 0 6px #f59e0b;
 }
 
 .nav-tabs {

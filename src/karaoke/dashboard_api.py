@@ -356,9 +356,35 @@ async def proxy_mood_cover_image(mood: str = "neutral", art_url: Optional[str] =
             raise HTTPException(status_code=502, detail=str(e))
 
 
+_OS_STATUSES = ("green", "yellow", "red")
+_os_state: dict = {"last": None}
+
+
+def opensearch_status_from(payload: Any) -> str:
+    """The cluster status a _cluster/health payload reports, or 'unknown' if it reports none."""
+    status = str((payload or {}).get("status", "")).lower() if isinstance(payload, dict) else ""
+    return status if status in _OS_STATUSES else "unknown"
+
+
+def _note_opensearch_state(state: str, detail: str = "") -> None:
+    """Log an OpenSearch state change once, not on every 2-second health poll."""
+    if state == _os_state["last"]:
+        return
+    _os_state["last"] = state
+    if state in ("green", "yellow"):
+        _log.info("health: OpenSearch is %s%s", state, f" ({detail})" if detail else "")
+    else:
+        _log.warning("health: OpenSearch is %s: %s", state, detail or "no detail")
+
+
 @app.get("/api/health")
 async def health_check():
-    """Verify backend and upstream dependencies."""
+    """Verify backend and upstream dependencies.
+
+    ``opensearch_9200`` is reachability (HTTP 200 on the root URL). ``opensearch_status`` is
+    the cluster's own status: green, yellow (serving, some replicas unplaced), red, or
+    unreachable/unknown. A yellow cluster is still online, so the pill shows it amber.
+    """
     results = {
         "status": "ok",
         "ctrl_api_8765": False,
@@ -387,8 +413,23 @@ async def health_check():
         try:
             r = await client.get(f"{OPENSEARCH_URL}", auth=_os_auth())
             results["opensearch_9200"] = r.status_code == 200
-        except Exception:
-            pass
+            if not results["opensearch_9200"]:
+                _note_opensearch_state("unreachable", f"HTTP {r.status_code} from {OPENSEARCH_URL}")
+        except Exception as exc:
+            _note_opensearch_state("unreachable", f"{type(exc).__name__}: {exc} ({OPENSEARCH_URL})")
+        results["opensearch_status"] = "unreachable"
+        if results["opensearch_9200"]:
+            try:
+                r = await client.get(f"{OPENSEARCH_URL}/_cluster/health", auth=_os_auth())
+                if r.status_code == 200:
+                    status = opensearch_status_from(r.json())
+                    detail = ""
+                else:
+                    status, detail = "unknown", f"HTTP {r.status_code} from _cluster/health"
+            except Exception as exc:
+                status, detail = "unknown", f"{type(exc).__name__}: {exc}"
+            results["opensearch_status"] = status
+            _note_opensearch_state(status, detail)
         try:
             r = await client.get(f"{OLLAMA_URL}/api/tags")
             results["ollama_11434"] = r.status_code == 200
