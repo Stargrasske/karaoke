@@ -540,6 +540,15 @@ Scene images (`1.png`, `2.png`) come from `scripts/generate_mood_images.py`. It 
 
 ::: karaoke.youtube_views
 
+
+## Audio Analyser
+
+::: karaoke.audio_analyser
+
+## Live Viz Html
+
+::: karaoke.live_viz_html
+
 ## `GET /api/workers/status`
 
 Celery worker, queue and Flower dashboard status. Allows monitoring the

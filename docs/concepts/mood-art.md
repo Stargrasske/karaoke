@@ -1,6 +1,6 @@
 # Mood art: what the pictures are, and where they come from
 
-Current as of 2026-12-27, ninth revision. On the stage, MIX and PIXELS move the mood image's pixels on the beat, with the playing song's cover blended over them. MIX draws the rings around them; PIXELS draws no rings. RINGS is unchanged. The preview on port 8770 is unchanged, and its mosaic mode still uses cover art. It is not on the stage. The visuals follow the song's energy, the beat and the mood timeline's sound level. The room mic is off by default and nothing turns it on by itself. Only the VU meter reads the room level, and only while the mic is on.
+Current as of 2026-12-27, tenth revision. On the stage (`/mood` on `:8765`) and in the dashboard (`/mood/embedded` on `:8900`), the visualizer runs on live desktop-monitor audio (`audio_analyser.py` via `parec`, with automatic gain control and synthetic fallback when idle) over `/ws/audio-analyser`. The room mic stays off by default and only feeds the VU meter when switched on by hand. Five modes are selectable via the mode pills: `MIX` (default), `RINGS`, `ASCII`, `KALEIDO`, and `PIXELS`. On `:8770`, `/` opens the live audio visualizer preview (`live_viz_html.py`) and `/static` keeps the static chord-picture viewer.
 
 ## The stage
 
@@ -16,14 +16,14 @@ The mood square on the stage shows one of five sources, chosen by endpoint. MIX 
 
 MIX and PIXELS draw the mood image's pixels, moved by the beat, with the playing song's cover blended over them. MIX puts the rings visualiser around them, inside the circle; PIXELS draws no rings. Both fetch the cover with `library=0`, so a song without readable art shows the mood image alone.
 
-## The stage's pixels
+## The stage's modes and live audio
 
-- **Image.** The scene for the mood, from `/api/mood-feeling-image`. A new scene comes with each song (`window.lastSongKey`) and with each mood change from speech. Nothing else reloads it, so the scene does not change on the beat.
-- **Cover.** The playing song's cover, from `/api/mood-cover-image?art_url=<url>&library=0`, is cut to its centre square and drawn on the 64-cell grid. It is fetched when the song changes. It is blended over the scene with weight `0.45 + 0.55 × soundPower`, so the cover's share grows with the sound. Without a cover the scene shows alone (`loadCoverImage`, `updatePixelsBeat`).
-- **Grid.** 64 cells, the scene's own size. On a 720 px stage each cell is 11 px, because the scene is 64 px pixel art. A finer grid would only split each pixel into identical cells, unless the scene were smoothed first.
-- **Beat.** Each cell takes its colour from a neighbour moved by a fixed pattern. The pattern is seeded with 1337 at every load, so the same cells move in the same directions each time; only the size changes. The move is 3 cells at most on a full beat (`BEAT_MOTION_CELLS`), and it follows the beat pulse and the song's sound level: its energy and the sound level from its mood timeline (`updatePixelsBeat`). The room mic is never read.
-- **Lift.** On the beat, cells lift towards white by up to 20% (`BEAT_LIFT`).
-- **Code.** `beatPixelCells` in `stage_view._PIXELS_MATH_JS` is the pure math. The page calls it from `updatePixelsBeat`.
+- **Live desktop-monitor analyser (`src/karaoke/audio_analyser.py`).** Captures the PipeWire/PulseAudio speaker output monitor (`sample_audio.monitor_source()`, never the room mic) via `parec` at 22,050 Hz, computes 32 log-spaced FFT bands, spectral-flux onset, spectral centroid, and a zero-crossing-aligned 64-sample oscilloscope trace with adaptive auto-gain (AGC). Streams at ~30 fps over `/ws/audio-analyser` on `:8765`, `:8900`, and `:8770` (plus `GET /api/audio/frame`), auto-starting on first client and stopping after 15 s idle. Falls back smoothly to BPM/energy when silent.
+- **MIX (default).** Curated nocturnal multi-stop concentric rings (`RING_PALETTES`, 6 mood palettes, mid/outer rings deformed by live 32-band FFT), a crisp 36 × 36 circular LED pixel-tile medallion harmonized with the active palette + 48 radial FFT rim ticks, a live oscilloscope + chord hybrid center wave, 3D triad crystal, bottom multi-strand glowing dot-wave terrain, and center diffraction starburst on audio onsets and chord changes.
+- **RINGS.** Same curated FFT-reactive concentric rings, live oscilloscope/chord hybrid wave, 3D triad crystal, dot-wave terrain, and onset starburst without the inner pixel medallion.
+- **ASCII.** Full-resolution cover-colored ASCII/Braille/Blocks audio matrix (` .:-=+*#%@`, ` ░▒▓█`, ` ⠀⠁⠃⠇⠏⠟⠿⡿⣿`, selected by mood) with concentric FFT wave ripples and a live oscilloscope ribbon.
+- **KALEIDO.** Radial kaleidoscope mandala tunnel, electric gold/white particle tendrils, 3D dot-wave terrain, and onset diffraction starburst.
+- **PIXELS (`mosaic`).** Clean 48 × 48 LED pixel-tile matrix using the playing song's cover alone (mood scene only as fallback, fetched with `library=0`, no random speckle or double-exposure), driven by coherent radial bass ripple and oscilloscope scanline shift (`coherentPixelWave` in `stage_view._PIXELS_MATH_JS`), stair-stepped 8-bit live oscilloscope, and segmented palette LED pixel-EQ bricks with gravity peak-hold caps.
 
 ## Base images
 
@@ -76,8 +76,10 @@ The stage state now gives `chord_since` (seconds the chord has sounded, from the
 
 | File | What it does |
 |---|---|
+| `src/karaoke/audio_analyser.py` | live desktop-monitor `parec` FFT + oscilloscope analyser with AGC and idle auto-stop |
+| `src/karaoke/live_viz_html.py` | `:8770/` live 4-mode audio-reactive visualizer preview page |
 | `src/karaoke/moodpic.py` | the triad figure, rings, base choice, the three modes, `add_bases()` |
-| `src/karaoke/moodpic_web.py` | the `:8770` API and viewer, the chord onset from stage states |
+| `src/karaoke/moodpic_web.py` | `:8770` live visualizer (`/` and `/live`), static preview (`/static`), audio WS & image proxies |
 | `src/karaoke/moodart.py` | `generate()` (computed mosaic), `mood_score()`, colour statistics, `MOOD_TARGETS` |
 | `src/karaoke/moodframe.py` | cover pool, scoring, thumbnail cache, `warm_thumbnails()`, `image_for()` |
 | `src/karaoke/mood_still.py` | 1920 × 1080 generative still (`render()`) |

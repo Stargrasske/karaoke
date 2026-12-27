@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+### Live audio-reactive stage & dashboard visualizer
+
+- Added `karaoke.audio_analyser` (`parec` reader on the PipeWire/PulseAudio speaker output monitor with adaptive auto-gain and 15 s idle auto-stop) streaming 32-band log FFT, spectral-flux onset, and zero-crossing-aligned 64-sample oscilloscope frames at ~30 fps over `/ws/audio-analyser` and `GET /api/audio/frame` on `:8765`, `:8900`, and `:8770`. The room mic stays off by default.
+- Upgraded `/mood` (`:8765`) and `/mood/embedded` (`:8900`) in `stage_view.py` to five live audio-reactive modes:
+  - **MIX**: 6 curated nocturnal multi-stop ring palettes (`RING_PALETTES`) with FFT-deformed concentric rings, a 36 × 36 palette-harmonized circular LED pixel medallion + 48 radial FFT rim ticks, live oscilloscope + chord hybrid center wave, bottom multi-strand glowing dot-wave terrain, and center diffraction starburst on onsets/chord changes.
+  - **RINGS**: Curated multi-stop FFT rings with same-hue additive bloom, live soundwave, 3D triad crystal, dot-wave terrain, and onset starburst.
+  - **ASCII**: Full-res cover-colored ASCII / Braille / Blocks audio matrix with mood-selected glyph ramps and live oscilloscope ribbon.
+  - **KALEIDO**: Radial kaleidoscope mandala tunnel, electric gold/white particle tendrils, 3D dot-wave terrain, and onset starburst.
+  - **PIXELS**: Replaced random per-pixel jitter and scene/cover double-exposure with a 48 × 48 LED pixel-tile matrix (`coherentPixelWave`), ambient palette wings, stair-stepped 8-bit live oscilloscope, and segmented LED pixel-EQ bricks with peak-hold caps.
+- Updated `:8770` (`moodpic_web.py` + `live_viz_html.py`) so `/` serves the live audio visualizer preview directly (old static chord-picture viewer moved to `/static`).
+
 ### Host TLS front: one vhost per app, same CA
 
 - `deploy/nginx/nginx.conf` now has a separate TLS vhost for every host-facing service: dashboard (`karaoke.internal`), TV (`tv.karaoke.internal`), Mood (`mood.karaoke.internal`), Graph (`graph.karaoke.internal`), Web TUI (`webui.karaoke.internal`), Flower (`flower.karaoke.internal`), RabbitMQ (`mq.karaoke.internal`), OpenSearch Dashboards (`dash.karaoke.internal`), OpenSearch (`os.karaoke.internal`), and the legacy path host (`app.karaoke.internal`).
