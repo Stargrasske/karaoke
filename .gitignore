@@ -44,3 +44,7 @@ logs/
 # Webapp node_modules and local build caches
 **/node_modules/
 src/karaoke/webapp/dist/
+
+# Third-party video stills and contact sheets for docs/concepts/mood-art.md.
+# Local only: never committed or pushed.
+docs/concepts/mood-art-reference/

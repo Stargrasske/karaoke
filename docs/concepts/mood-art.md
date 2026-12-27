@@ -1,6 +1,6 @@
 # Mood art: what the pictures are, and where they come from
 
-Current as of 2026-12-27, eighth revision. On the stage, MIX and PIXELS move the mood image's pixels on the beat, with the playing song's cover blended over them. MIX draws the rings around them; PIXELS draws no rings. RINGS is unchanged. The preview on port 8770 is unchanged, and its mosaic mode still uses cover art. It is not on the stage. The visuals follow the song's energy, the beat and the mood timeline's sound level. The room mic is off by default and nothing turns it on by itself. Only the VU meter reads the room level, and only while the mic is on.
+Current as of 2026-12-27, ninth revision. On the stage, MIX and PIXELS move the mood image's pixels on the beat, with the playing song's cover blended over them. MIX draws the rings around them; PIXELS draws no rings. RINGS is unchanged. The preview on port 8770 is unchanged, and its mosaic mode still uses cover art. It is not on the stage. The visuals follow the song's energy, the beat and the mood timeline's sound level. The room mic is off by default and nothing turns it on by itself. Only the VU meter reads the room level, and only while the mic is on.
 
 ## The stage
 
@@ -117,15 +117,29 @@ The stage state now gives `chord_since` (seconds the chord has sounded, from the
 ## Reference: a music visualizer (inspiration only)
 
 - Source: the visualizer for Jefferson Airplane's "White Rabbit (slowed + reverb)", on the Jefferson Airplane channel: https://www.youtube.com/watch?v=2KWTyBYybEs (2:51, 854 × 480).
-- How it was looked at: on the YouTube website, in the browser, muted. Frames were captured for review only. Nothing was downloaded, and no frames are kept in the repo.
-- Usable range: 0 to 62 s. From 63 s the player shows "Something went wrong. Refresh or try again later.", with some black frames. Nothing after 127 s was captured.
+- Rights: a third-party music video. The rights stay with the rights holder. The stills are for reference only and are not in the repository.
+- Capture: on the YouTube website, in a browser, muted. At each sampled time the player was seeked and a screenshot taken. Nothing was downloaded.
+- Usable range: 0 to 62 s. From 63 s the player shows "Something went wrong. Refresh or try again later." Frames from 63 to 127 s are not kept. Nothing after 127 s was captured.
+- Provenance: the frames are unaltered screenshots. The contact sheets were assembled by a script, with time labels added and the frames resized.
 
-What the usable frames show:
+### Samples
 
-- 0 to 6 s: a dark navy field with warm orange and red filaments, blue at their edges, that rise and fold into loops. The motion is a smooth drift. A hard cut comes between 5.5 and 5.6 s. The frame-to-frame motion has no clear repeat (strongest correlation 0.19), so no steady beat shows here.
+Contact sheet, 0 to 5.5 s, one frame every half second:
+
+![Contact sheet, 0 to 5.5 seconds](mood-art-reference/sheet-0-6s.jpg)
+
+Contact sheet, 4 to 60 s, one frame every 4 seconds:
+
+![Contact sheet, 4 to 60 seconds](mood-art-reference/sheet-4-60s.jpg)
+
+All 103 usable frames are in `docs/concepts/mood-art-reference/frames/`, named by time (for example `t036.000s.jpg`). They run eight a second from 0.25 to 5.875 s, then one a second from 6 to 62 s. The two black frames at 0 and 0.125 s are left out. The folder is gitignored, so the frames and sheets exist on this machine only.
+
+What they show:
+
+- 0 to 6 s: black at 0 s. From about 1 s, a dark navy field with warm orange and red filaments, blue at their edges, that rise and fold into loops. The motion is smooth, with a hard change at about 5.5 s. The frame-to-frame motion has no clear repeat (strongest correlation 0.19), so no steady beat shows here.
 - 8 to 32 s: a dark red field. At 8 s it has faint orange dots in a grid. From about 12 s, white and yellow jagged strands gather at the left and centre, grow and move.
-- 36 to 48 s: from about 36 s, a hard change to a radial stripe field in blue, green, magenta and red, radiating from the centre. A band of wavy, vibrating lines runs along the bottom edge. The yellow strands sit at the top right.
-- 52 to 60 s: a white starburst with long thin spikes, low on the stripe field. At 56 s it is smaller and sits over concentric rings.
+- 36 to 48 s: from about 36 s, a radial stripe field in blue, green, magenta and red, radiating from the centre. A band of wavy, vibrating lines runs along the bottom edge. At 44 s a bright white line figure fills the left side.
+- 52 to 60 s: a white starburst with long thin spikes, low in the frame, over the stripes. At 56 s it is smaller and sits over concentric rings.
 
 Ideas for us (none built):
 
@@ -134,6 +148,8 @@ Ideas for us (none built):
 3. A band of vibrating lines along the bottom edge, its height from the sound level. The VU meter already shows the level in bars; this would be a larger visual.
 
 Where we differ: our stage moves the mood image's own pixels with the beat and blends the playing song's cover in. The reference builds its look from generated effects: stripes, starbursts and strands. With the video muted, its cuts cannot be checked against the music.
+
+Drafted with AI assistance. Review before anything is pushed.
 
 ## Checks
 
