@@ -1,32 +1,29 @@
 # Mood art: what the pictures are, and where they come from
 
-Current as of 2026-12-27, fifth revision. On the stage, MIX is the rings visualiser with the classic mosaic inside its circle, as before. PIXELS shows the chord's triad in cover pixels on a 128-cell grid. RINGS is unchanged. The preview on port 8770 shows the triad picture for trying inputs by hand. The concept has changed many times (see [History](#history)); this page says what the code does now.
+Current as of 2026-12-27, eighth revision. On the stage, MIX and PIXELS move the mood image's pixels on the beat, with the playing song's cover blended over them. MIX draws the rings around them; PIXELS draws no rings. RINGS is unchanged. The preview on port 8770 is unchanged, and its mosaic mode still uses cover art. It is not on the stage. The visuals follow the song's energy, the beat and the mood timeline's sound level. The room mic is off by default and nothing turns it on by itself. Only the VU meter reads the room level, and only while the mic is on.
 
 ## The stage
 
-The mood square on the stage shows one of five sources, chosen by endpoint. PIXELS does not use this table; it draws the triad picture described under [The stage's PIXELS](#the-stages-pixels).
+The mood square on the stage shows one of five sources, chosen by endpoint. MIX and PIXELS draw the base image and the playing song's cover, described under [The stage's pixels](#the-stages-pixels).
 
 | Source | Endpoint | Size | What it is | Random? |
 |---|---|---|---|---|
-| Cover from the pool | `/api/mood-cover-image` | the cover's own size | A cached album cover, scored against the mood by colour | yes, among close scores |
+| Playing song's cover | `/api/mood-cover-image?art_url=<url>&library=0` | the cover's own size, cut to a square on the stage | The album cover of the song playing. Never a library cover | no |
 | Base image | `/api/mood-feeling-image` | 64 × 64 PNG | A scene from the mood's folder | yes, one file of the folder |
 | Computed mosaic | `moodart.generate()`, used by `/api/mood-art` and the `moodframe` fallback | 64 × 64 | A colour field from the track's own analysis, no image file | no, deterministic per track |
 | Mood still | `/api/mood-still` | 1920 × 1080 PNG | Rings, glow and a title plate, driven by key, BPM, energy, mood and chord | deterministic per query |
 | Pixel grid | `/api/mood-pixels` | 32 × 32 JSON | The computed mosaic as cell values, for web clients | no |
 
-MIX draws the rings visualiser with the classic mosaic inside its circle. The mosaic mixes the cover and the base image cell by cell, at random, on a 64-cell grid (`stage_view.reseedPixelRandomizer`, seed 1337). The images reload every 9 beats, so the pattern follows the beat, not the chord. The stage page does not call `/api/mood-art`.
+MIX and PIXELS draw the mood image's pixels, moved by the beat, with the playing song's cover blended over them. MIX puts the rings visualiser around them, inside the circle; PIXELS draws no rings. Both fetch the cover with `library=0`, so a song without readable art shows the mood image alone.
 
-## The stage's PIXELS
+## The stage's pixels
 
-PIXELS draws the chord's triad in cover pixels. `KARAOKE_STAGE_PIXELS=classic` in the service environment restores the old 64-cell random mosaic.
-
-- The base is the mood's scene, drawn soft over the whole square.
-- The blocks where the cover shows are the 30% of 4 × 4-cell blocks nearest the chord's triad: the same rule as the preview's mosaic (`moodpic._triad_mask`). They are rebuilt only when the chord changes.
-- Inside those blocks the cover is drawn cell by cell on a 128 × 128 grid (`PIXEL_GRID`, was 64). On a 720 px stage a cell is about 5.6 px and a block about 22 px.
-- The cover is square-cropped and read once per cover, not every frame.
-- At each chord change the cover lifts towards white by up to 45%, settling over 1.5 s.
-- No chord: the base alone.
-- The base and cover reload on a song or mood change only, not every 9 beats.
+- **Image.** The scene for the mood, from `/api/mood-feeling-image`. A new scene comes with each song (`window.lastSongKey`) and with each mood change from speech. Nothing else reloads it, so the scene does not change on the beat.
+- **Cover.** The playing song's cover, from `/api/mood-cover-image?art_url=<url>&library=0`, is cut to its centre square and drawn on the 64-cell grid. It is fetched when the song changes. It is blended over the scene with weight `0.45 + 0.55 × soundPower`, so the cover's share grows with the sound. Without a cover the scene shows alone (`loadCoverImage`, `updatePixelsBeat`).
+- **Grid.** 64 cells, the scene's own size. On a 720 px stage each cell is 11 px, because the scene is 64 px pixel art. A finer grid would only split each pixel into identical cells, unless the scene were smoothed first.
+- **Beat.** Each cell takes its colour from a neighbour moved by a fixed pattern. The pattern is seeded with 1337 at every load, so the same cells move in the same directions each time; only the size changes. The move is 3 cells at most on a full beat (`BEAT_MOTION_CELLS`), and it follows the beat pulse and the song's sound level: its energy and the sound level from its mood timeline (`updatePixelsBeat`). The room mic is never read.
+- **Lift.** On the beat, cells lift towards white by up to 20% (`BEAT_LIFT`).
+- **Code.** `beatPixelCells` in `stage_view._PIXELS_MATH_JS` is the pure math. The page calls it from `updatePixelsBeat`.
 
 ## Base images
 
@@ -50,7 +47,7 @@ Modes:
 
 - `mix` (default): the base, the rings tint, and the triad figure on top. No cover.
 - `rings`: the rings and the triad figure only.
-- `mosaic`: the base, with a cached cover cut to a square and shown in 4 × 4-cell blocks. The blocks are the 30% nearest the triad's shape, so the cover follows the chord and changes when it does. Without a chord, the blocks are the brightest rings. The stage's PIXELS uses the same block rule, at 128 cells with the cover per cell (see [The stage's PIXELS](#the-stages-pixels)).
+- `mosaic`: the base, with a cached cover cut to a square and shown in 4 × 4-cell blocks. The blocks are the 30% nearest the triad's shape, so the cover follows the chord and changes when it does. Without a chord, the blocks are the brightest rings. The stage blends the playing song's cover over its mood picture instead (see [The stage's pixels](#the-stages-pixels)).
 
 Without a chord (none on stage, or a name that cannot be read), the picture falls back to seed-driven rings and no figure, as before.
 
@@ -70,7 +67,7 @@ The stage state now gives `chord_since` (seconds the chord has sounded, from the
 
 ## Where it shows
 
-- **Stage** (`:8765`): the mood square. MIX is the rings visualiser with the classic mosaic. PIXELS is the triad picture. RINGS is unchanged.
+- **Stage** (`:8765`): the mood square. MIX is the rings with the mood image's pixels and the cover inside them. PIXELS is the mood image's pixels with the cover blended in. RINGS is unchanged.
 - **Dashboard** (`:8900`): `/mood/embedded` renders the same page in the dashboard process, so it shows the same MIX and PIXELS.
 - **TUI**: the mood panel uses `moodframe.image_for()` in-process.
 - **Preview** (`:8770`): the new API and the viewer. Not on stage.
@@ -101,7 +98,8 @@ The stage state now gives `chord_since` (seconds the chord has sounded, from the
 6. A 64 × 64 sound-reactive mosaic (the `PIXELS` view in older notes) and `/api/mood-art`, which flips between the two.
 7. A first preview on `:8770`: rings from the colour target, square-cropped covers, and ring base images. Covers were mixed in per cell at random, which read as speckle.
 8. The current preview: the triad figure drawn from the chord on stage, a flash at each change, covers only in blocks around the triad in `mosaic` mode, and the ring images kept off the stage.
-9. The chord logic first went into MIX, which replaced the rings visualiser. It went back: MIX is the rings visualiser again, and the chord logic moved to PIXELS on a 128-cell grid.
+9. The beat pixels replaced the cover mosaic in MIX and PIXELS. A chord-driven cover design in PIXELS was tried and dropped.
+10. The stage showed no cover after the random cover was dropped. The playing song's cover is back, blended over the scene and fetched with `library=0`, so no library cover reaches the stage.
 
 ## Known issues
 
@@ -109,11 +107,33 @@ The stage state now gives `chord_since` (seconds the chord has sounded, from the
 - **The change flash is subtle.** Full brightness at 0 s and 0.6 at steady. It reads in side-by-side frames, but not at a glance on a moving picture.
 - **Rings-only colours look flat.** The colour is the mood's target, so `happy` is yellow-olive. The colour was kept at your request, not tuned.
 - **Thin lines at small grids.** At 16 cells the spokes are one cell wide and mostly disappear.
-- **MIX's pixels are still the old 64-cell mosaic.** The rings visualiser and the mosaic are both drawn, as before. The mosaic has not moved to the triad logic or the 128 grid. Say if it should.
+- **The audio visualiser is the rings, and it follows the song, not the room.** The waveform's shape comes from the chord. The waveform's height and the pixels take their strength from `soundPower`: the song's energy and the timeline's sound level, plus the beat. The sound level steps at the timeline's segment boundaries, and 62% of stored timelines have one segment, so for those tracks it is constant. Nothing draws a spectrum from the audio yet. The room mic is off by default; when someone switches it on by hand, the VU bars show the room level, and no visual reads it.
+- **The moves are small.** 3 cells at most on a full beat. `BEAT_MOTION_CELLS` tunes it.
 - **The preview's `since` lags.** It is measured from stage polls, which can take a few seconds under load. The stage's own picture uses `chord_since` and does not lag this way.
-- **Stage cover stretch.** On the stage, covers are stretched to 64 × 64 without a crop. The preview crops them.
+- **Stage cover load time.** The cover takes seconds to arrive under load (5.8 s once, with the machine swapping). Until it arrives, the scene shows alone.
 - **Cover pool shape.** Of 935 cached covers, 585 are 16:9, and 70 of those have black side bars. Scoring uses colour only, not content.
 - **`/api/health` is slow under load.** It answered in 14 s at 14:22, while `/api/stage/state` answered in 0.2 s at the same time. The dashboard probe gives up at 1.5 s, so the dashboard shows the stage API red.
+
+## Reference: a music visualizer (inspiration only)
+
+- Source: the visualizer for Jefferson Airplane's "White Rabbit (slowed + reverb)", on the Jefferson Airplane channel: https://www.youtube.com/watch?v=2KWTyBYybEs (2:51, 854 × 480).
+- How it was looked at: on the YouTube website, in the browser, muted. Frames were captured for review only. Nothing was downloaded, and no frames are kept in the repo.
+- Usable range: 0 to 62 s. From 63 s the player shows "Something went wrong. Refresh or try again later.", with some black frames. Nothing after 127 s was captured.
+
+What the usable frames show:
+
+- 0 to 6 s: a dark navy field with warm orange and red filaments, blue at their edges, that rise and fold into loops. The motion is a smooth drift. A hard cut comes between 5.5 and 5.6 s. The frame-to-frame motion has no clear repeat (strongest correlation 0.19), so no steady beat shows here.
+- 8 to 32 s: a dark red field. At 8 s it has faint orange dots in a grid. From about 12 s, white and yellow jagged strands gather at the left and centre, grow and move.
+- 36 to 48 s: from about 36 s, a hard change to a radial stripe field in blue, green, magenta and red, radiating from the centre. A band of wavy, vibrating lines runs along the bottom edge. The yellow strands sit at the top right.
+- 52 to 60 s: a white starburst with long thin spikes, low on the stripe field. At 56 s it is smaller and sits over concentric rings.
+
+Ideas for us (none built):
+
+1. A starburst that flashes on strong beats, with its spike length set from the sound level.
+2. A radial stripe layer behind the mood picture, coloured by the mood and moving with the energy.
+3. A band of vibrating lines along the bottom edge, its height from the sound level. The VU meter already shows the level in bars; this would be a larger visual.
+
+Where we differ: our stage moves the mood image's own pixels with the beat and blends the playing song's cover in. The reference builds its look from generated effects: stripes, starbursts and strands. With the video muted, its cuts cannot be checked against the music.
 
 ## Checks
 
@@ -124,10 +144,10 @@ The stage state now gives `chord_since` (seconds the chord has sounded, from the
 - Mosaic, `happy`, Am and C: the cover sits in blocks around the triad, and the block area changes between the two chords. A reviewer would still say the cover blocks are coarse at 64 cells.
 - Scenes against ring images for six moods: the rings take the mood's colour and do not look like noise. They look different from the scenes.
 - Stage, 12 requests to `/api/mood-feeling-image?mood=sad`: only scene images (6 of `1.png`, 6 of `2.png`).
-- Stage, live, 2026-12-27: MIX shows the rings visualiser with the mosaic inside its circle. PIXELS shows the base with the cover in blocks shaped like the chord's triad (A7 at the time). No script errors in either mode. Frame rate in a headless browser on this machine: 48 in MIX, 80 in PIXELS.
+- Stage, live, 2026-12-27, browser-agent screenshots, mic off (the default): no getUserMedia call on load or after a page click, and the label reads ENABLE ROOM MIC [R]. The VU panel reads (energy + sound level) / 2 from the stage state: 56% in the 0 to 30 s segment and 81% in the 30 to 60 s segment of Wavves, Demon To Lean On (2013). PIXELS: 134 of 211 frames changed in 3.5 s. MIX shows the rings and the mosaic inside the circle (vision check). No script errors.
+- Stage, after the cover came back: the browser agent reads `coverLoaded` true on `/mood`. Whether the cover is recognisable inside the 64-cell mosaic was not confirmed by eye.
 - The rings visualiser in the stage script is identical to its version before the chord switch.
-- The cover on that track was a 150 × 83 image with almost no variation, so its area in PIXELS is close to flat.
-- `tests/test_stage_chord_picture.py`: the block mask matches `moodpic._triad_mask` at 128 cells (every block count the same, at least 99% of blocks agree); the overlay keeps the cover inside the mask only; the flash is full at 0 s and gone at 1.5 s.
+- `tests/test_stage_pixels.py`: the pixel math in Node (no motion gives the image back; a moved cell takes its neighbour's colour; a lift moves channels towards white; moves stay inside the image), and the page fetches only the playing song's cover (`library=0`) and never reshuffles. `tests/test_playing_song_cover.py`: `library=0` never sends a library cover, and the dashboard's card reads its artwork from the player's file, so a slow stage API does not blank it.
 
 Earlier the same day: the feeling image for `angry` is a fire field with sparks, readable at 64 px. The cover sample for `sad` is a 1280 × 720 frame with black side bars.
 

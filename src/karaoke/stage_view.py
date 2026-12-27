@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import html
 import json
+import math
 import time
 from typing import Any, AsyncGenerator, Optional
 
@@ -68,6 +69,17 @@ def _mood_segment(track_id: Optional[int], artist: str, title: str,
     if not stored or not chord_timeline.matches_playback(stored, duration):
         return None
     return mood_timeline.at(stored, position_s)
+
+
+def _sound_level(seg: Optional[dict[str, Any]]) -> Optional[float]:
+    """The song's sound level from its mood timeline, 0 to 1, or None without one.
+
+    The segment's arousal already holds the CLAP mood and the loudness of the
+    stretch. tanh squashes it into a unit range, with 0.5 at neutral, as classify() does.
+    """
+    if not seg or seg.get("arousal") is None:
+        return None
+    return round((math.tanh(float(seg["arousal"])) + 1.0) / 2.0, 3)
 
 
 #: track_id -> overall lyric mood. Lyrics do not change while a track plays.
@@ -430,6 +442,7 @@ def get_stage_state() -> dict[str, Any]:
     # the best answer when it exists; the line and song lexicon below are the
     # fallback for tracks not analysed yet.
     segment = _mood_segment(track_id, artist, title, position_s, duration)
+    sound_level = _sound_level(segment)
     if segment is not None:
         mood, mood_alt, mood_source = segment["mood"], segment.get("alt"), "timeline"
         # Version 2 timelines carry the finer word and any sound/words tension.
@@ -485,6 +498,8 @@ def get_stage_state() -> dict[str, Any]:
         "bpm": bpm,
         "key": key,
         "energy": energy,
+        # The mood timeline's sound level (0 to 1), or null: the vector side of the visuals' sound signal.
+        "sound_level": sound_level,
         "mood": mood,
         # Set when the stretch sits on a boundary: show both, not a guess.
         "mood_alt": mood_alt,
@@ -1332,111 +1347,23 @@ def render_dancers_html() -> str:
 
 
 
-# The triad pixels' pure math, in the stage's script. tests/test_stage_chord_picture.py runs it in Node
-# and checks the block mask against karaoke.moodpic. Keep the two in step.
-_CHORD_MATH_JS = r"""const PIXEL_BLOCK = 4;        // cells per block, as moodpic.BLOCK
-const PIXEL_SHARE = 0.30;     // share of blocks where the cover shows, as moodpic.COVER_SHARE
-const PIXEL_LIFT = 0.45;      // the cover is lifted towards white at a chord change...
-const PIXEL_FLASH_S = 1.5;    // ...and the lift settles over this long
-const FIGURE_LENGTH = 0.42;   // distance from the centre to a note's dot, as a share of the grid
+# The PIXELS pure math, in the stage's script. tests/test_stage_pixels.py runs it in Node.
+_PIXELS_MATH_JS = r"""const BEAT_MOTION_CELLS = 3.0;   // the largest move on a full beat, in cells of the 64 grid
+const BEAT_LIFT = 0.2;          // the brightest a cell gets on a beat: a lift towards white
 
-// Python's round(): halves go to the even neighbour, as moodpic does.
-function pyRound(v) {
-  const f = Math.floor(v), d = v - f;
-  if (d === 0.5) return f % 2 === 0 ? f : f + 1;
-  return Math.round(v);
-}
-
-// The triad as one map, 0..1: the spokes and dots of every note (moodpic._figure_map).
-function triadFigureMap(root, intervals, n) {
-  const total = new Float64Array(n * n);
-  const c = n / 2, width = Math.max(0.8, 0.8 * n / 64), dotSigma = Math.max(1.0, 2.0 * n / 64);
-  const length = FIGURE_LENGTH * n;
-  intervals.forEach((interval, k) => {
-    const a = ((root + interval) % 12) / 12 * 2 * Math.PI;
-    const dx = Math.sin(a), dy = -Math.cos(a);
-    const s = dotSigma * (k === 0 ? 1.6 : 1.2);
-    const ex = c + dx * length, ey = c + dy * length;
-    for (let yy = 0; yy < n; yy++) {
-      for (let xx = 0; xx < n; xx++) {
-        const px = xx + 0.5, py = yy + 0.5;
-        const t = Math.min(1, Math.max(0, ((px - c) * dx + (py - c) * dy) / length));
-        const dist = Math.hypot(px - (c + t * dx * length), py - (c + t * dy * length));
-        const spoke = Math.min(1, Math.max(0, 1 - dist / width));
-        const dot = Math.exp(-((px - ex) ** 2 + (py - ey) ** 2) / (2 * s * s));
-        const i = yy * n + xx;
-        total[i] = Math.max(total[i], spoke, dot);
-      }
-    }
-  });
-  return total;
-}
-
-function blockMeanMap(map, n, block) {
-  const m = Math.floor(n / block), out = new Float64Array(m * m);
-  for (let by = 0; by < m; by++) {
-    for (let bx = 0; bx < m; bx++) {
-      let sum = 0;
-      for (let y = 0; y < block; y++) {
-        for (let x = 0; x < block; x++) sum += map[(by * block + y) * n + bx * block + x];
-      }
-      out[by * m + bx] = sum / (block * block);
-    }
-  }
-  return out;
-}
-
-// A 3x3 mean with the edge repeated, as moodpic._smooth.
-function smooth3(a, m) {
-  const out = new Float64Array(m * m);
-  for (let y = 0; y < m; y++) {
-    for (let x = 0; x < m; x++) {
-      let sum = 0;
-      for (let dy = -1; dy <= 1; dy++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const yy = Math.min(m - 1, Math.max(0, y + dy)), xx = Math.min(m - 1, Math.max(0, x + dx));
-          sum += a[yy * m + xx];
-        }
-      }
-      out[y * m + x] = sum / 9;
-    }
-  }
-  return out;
-}
-
-// The blocks where the cover shows: the share of blocks nearest the triad's shape (moodpic._triad_mask).
-function triadBlockMask(root, intervals, n, block, share) {
-  const m = Math.floor(n / block);
-  const score = smooth3(smooth3(blockMeanMap(triadFigureMap(root, intervals, n), n, block), m), m);
-  const take = Math.max(1, pyRound(share * m * m));
-  const order = Array.from({ length: m * m }, (_, i) => i)
-    .sort((p, q) => (score[q] - score[p]) || (p - q));
-  const mask = new Uint8Array(m * m);
-  for (let i = 0; i < take; i++) mask[order[i]] = 1;
-  return mask;
-}
-
-// How far the cover is lifted towards white `since` seconds into a chord: full at 0, none after PIXEL_FLASH_S.
-function flashLift(since) {
-  if (since === null || since === undefined) return 0;
-  return PIXEL_LIFT * Math.max(0, 1 - Math.max(0, since) / PIXEL_FLASH_S);
-}
-
-// The overlay: opaque cover cells inside the mask, lifted by `lift`; transparent elsewhere. Writes RGBA into out.
-function composePixels(mask, n, block, cover, lift, out) {
-  const m = Math.floor(n / block);
+// Each output cell takes its colour from a neighbour moved by jitter * amp. The jitter runs -4..4, so /4 is -1..1.
+// src and out are n*n RGBA; jitter has an x and a y value per cell. Writes into out.
+function beatPixelCells(src, jitter, n, amp, lift, out) {
   for (let y = 0; y < n; y++) {
-    const row = Math.floor(y / block) * m;
     for (let x = 0; x < n; x++) {
-      const k = (y * n + x) * 4;
-      if (mask[row + Math.floor(x / block)]) {
-        out[k] = cover[k] + (255 - cover[k]) * lift;
-        out[k + 1] = cover[k + 1] + (255 - cover[k + 1]) * lift;
-        out[k + 2] = cover[k + 2] + (255 - cover[k + 2]) * lift;
-        out[k + 3] = 255;
-      } else {
-        out[k + 3] = 0;
-      }
+      const i = y * n + x;
+      const sx = Math.min(n - 1, Math.max(0, Math.round(x + (jitter[i * 2] / 4) * amp)));
+      const sy = Math.min(n - 1, Math.max(0, Math.round(y + (jitter[i * 2 + 1] / 4) * amp)));
+      const s = (sy * n + sx) * 4, d = i * 4;
+      out[d] = src[s] + (255 - src[s]) * lift;
+      out[d + 1] = src[s + 1] + (255 - src[s + 1]) * lift;
+      out[d + 2] = src[s + 2] + (255 - src[s + 2]) * lift;
+      out[d + 3] = 255;
     }
   }
   return out;
@@ -1444,15 +1371,8 @@ function composePixels(mask, n, block, cover, lift, out) {
 """
 
 
-def _chord_pixels_enabled() -> bool:
-    """PIXELS shows the triad pixels unless KARAOKE_STAGE_PIXELS=classic (the old random mosaic)."""
-    import os
-
-    return os.environ.get("KARAOKE_STAGE_PIXELS", "chord").strip().lower() != "classic"
-
-
 def render_mood_html() -> str:
-    """Render a full-screen mood visualizer page with room mic vibe, feeling art, and randomized cover pixels."""
+    """Render the full-screen mood visualizer: the feeling image moved by the beat and the song's sound level. The visuals never read the room mic."""
     return r"""<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -1735,7 +1655,7 @@ def render_mood_html() -> str:
   <div id="hud-top">
     <div id="mic-btn" class="hud-pill" onclick="toggleMic()">
       <span id="mic-icon">🎙️</span>
-      <span id="mic-label">ROOM MIC [R]</span>
+      <span id="mic-label">ENABLE ROOM MIC [R]</span>
       <div id="vu-meter">
         <div class="vu-bar"></div>
         <div class="vu-bar"></div>
@@ -1758,7 +1678,7 @@ def render_mood_html() -> str:
       <div id="canvas-mode-switch" role="group" aria-label="Visualizer mode">
         <button type="button" class="cmode-pill" data-mode="mix" onclick="setVisualMode('mix')" title="Blend pixel mosaic + generative rings [M]">MIX</button>
         <button type="button" class="cmode-pill" data-mode="rings" onclick="setVisualMode('rings')" title="Generative mood rings &amp; chord wave [M]">RINGS</button>
-        <button type="button" class="cmode-pill" data-mode="mosaic" onclick="setVisualMode('mosaic')" title="Cover pixels on the chord's triad, 128 grid [M]">PIXELS</button>
+        <button type="button" class="cmode-pill" data-mode="mosaic" onclick="setVisualMode('mosaic')" title="The mood image, moved by the beat, with the playing song's cover over it [M]">PIXELS</button>
       </div>
       <div id="chord-overlay" aria-live="off">
         <div id="chord-name"></div>
@@ -1789,7 +1709,6 @@ def render_mood_html() -> str:
     let roomVibeLevel = 0.0;    // 0.0 to 1.0 smoothed room volume
     let roomBassLevel = 0.0;    // low freq energy
     let roomHighsLevel = 0.0;   // crowd/cheering/vocals
-    let micPeakImpulse = 0.0;   // sudden transients / claps
 
     const micBtn = document.getElementById('mic-btn');
     const micLabel = document.getElementById('mic-label');
@@ -1809,15 +1728,7 @@ def render_mood_html() -> str:
       }
     });
 
-    // Auto-enable mic on load / first user interaction
-    window.addEventListener('DOMContentLoaded', () => {
-      toggleMic();
-    });
-    document.addEventListener('click', (e) => {
-      if (!micActive && e.target !== micBtn && !micBtn.contains(e.target)) {
-        toggleMic();
-      }
-    }, { once: true });
+    // The mic stays off until the user switches it on (the button or R). Nothing turns it on by itself.
 
     async function toggleMic() {
       if (micActive) {
@@ -1858,13 +1769,25 @@ def render_mood_html() -> str:
       }
     }
 
+    // Light the VU bars for a level from 0 to 1
+    function setVuBars(level) {
+      const numBars = vuBars.length;
+      const litCount = Math.round(level * numBars * 1.4);
+      vuBars.forEach((bar, idx) => {
+        if (idx < litCount) {
+          bar.className = (idx >= numBars - 2) ? 'vu-bar peak' : 'vu-bar lit';
+        } else {
+          bar.className = 'vu-bar';
+        }
+      });
+    }
+
     function updateMicMetrics() {
       if (!micActive || !analyser) {
         // Subtle idle breathing when mic not active
         roomVibeLevel = roomVibeLevel * 0.95;
         roomBassLevel = roomBassLevel * 0.95;
         roomHighsLevel = roomHighsLevel * 0.95;
-        micPeakImpulse = micPeakImpulse * 0.9;
         return;
       }
 
@@ -1903,24 +1826,8 @@ def render_mood_html() -> str:
         ? (roomHighsLevel * 0.6 + rawHighs * 0.4) 
         : (roomHighsLevel * 0.85 + rawHighs * 0.15);
 
-      // Detect sharp transient spikes (singing accents, cheers, claps)
-      const instantDelta = rawLevel - roomVibeLevel;
-      if (instantDelta > 0.15) {
-        micPeakImpulse = Math.min(1.0, micPeakImpulse + instantDelta * 2.0);
-      } else {
-        micPeakImpulse *= 0.88;
-      }
-
-      // Update VU bars
-      const numBars = vuBars.length;
-      const litCount = Math.round(roomVibeLevel * numBars * 1.4);
-      vuBars.forEach((bar, idx) => {
-        if (idx < litCount) {
-          bar.className = (idx >= numBars - 2) ? 'vu-bar peak' : 'vu-bar lit';
-        } else {
-          bar.className = 'vu-bar';
-        }
-      });
+      // VU bars follow the room level while the mic is on
+      setVuBars(roomVibeLevel);
     }
 
     // --- Visualizer Rendering & Layering ---
@@ -1947,12 +1854,14 @@ def render_mood_html() -> str:
     const feelingBuffer = document.createElement('canvas');
     feelingBuffer.width = GRID_SIZE; feelingBuffer.height = GRID_SIZE;
     const feelingCtx = feelingBuffer.getContext('2d');
-    let feelingLoaded = false;
-
+    // The current song's album cover, square-cropped onto the grid. Never a random library cover.
     const coverBuffer = document.createElement('canvas');
     coverBuffer.width = GRID_SIZE; coverBuffer.height = GRID_SIZE;
-    const coverCtx = coverBuffer.getContext('2d');
+    const coverCtx = coverBuffer.getContext('2d', { willReadFrequently: true });
     let coverLoaded = false;
+    let coverToken = 0;
+    let feelingLoaded = false;
+
 
     // --- Visual Mode Switch (MIX: Pixels+Rings, RINGS: Generative, MOSAIC: Classic 64x64 Pixels) ---
     const IS_EMBEDDED = window.location.pathname.includes('embedded');
@@ -1971,73 +1880,67 @@ def render_mood_html() -> str:
     mosaicBuffer.height = 64;
     const mosaicCtx = mosaicBuffer.getContext('2d');
 
-    /*__CHORD_MATH__*/
+    /*__PIXELS_MATH__*/
 
-    // --- Triad pixels (PIXELS mode): the chord's triad picks the blocks where the cover shows ---
-    const PIXELS_CHORD = __CHORD_PIXELS__;
-    const PIXEL_GRID = 128;   // cells per side (was 64): finer pixels
-    const pixCoverCanvas = document.createElement('canvas');
-    pixCoverCanvas.width = PIXEL_GRID;
-    pixCoverCanvas.height = PIXEL_GRID;
-    const pixCoverCtx = pixCoverCanvas.getContext('2d', { willReadFrequently: true });
-    const pixOverlayCanvas = document.createElement('canvas');
-    pixOverlayCanvas.width = PIXEL_GRID;
-    pixOverlayCanvas.height = PIXEL_GRID;
-    const pixOverlayCtx = pixOverlayCanvas.getContext('2d');
-    const pixOverlayImage = pixOverlayCtx.createImageData(PIXEL_GRID, PIXEL_GRID);
-    const pixSource = { cover: null };        // the cover, square-cropped to PIXEL_GRID; read once per cover
-    let pixMask = { key: '', cells: null };   // the blocks for the chord now; rebuilt only at a chord change
-
-    // The chord on stage now and when it began. No chord clears the triad; a paused stage freezes the clock.
-    let chordFix = { has: false, root: 0, intervals: [], since0: 0, recv: 0 };
-    function noteChordState(st) {
-      if (!st) return;
-      if (!st.chord) { chordFix.has = false; return; }
-      chordFix.has = true;
-      chordFix.root = Number(st.chord_root) || 0;
-      chordFix.intervals = Array.isArray(st.chord_intervals) ? st.chord_intervals : [];
-      chordFix.since0 = Number(st.chord_since) || 0;
-      chordFix.recv = Date.now() / 1000;
-    }
-    function chordSinceNow() {
-      if (!chordFix.has) return null;
-      const playing = !currentState || currentState.status === 'Playing' || Boolean(currentState.is_playing);
-      return chordFix.since0 + (playing ? Date.now() / 1000 - chordFix.recv : 0);
-    }
-
-    function snapshotPixelCover(img) {
-      const side = Math.min(img.naturalWidth, img.naturalHeight);
-      if (!side) return;
-      pixCoverCtx.imageSmoothingEnabled = true;
-      pixCoverCtx.clearRect(0, 0, PIXEL_GRID, PIXEL_GRID);
-      pixCoverCtx.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, PIXEL_GRID, PIXEL_GRID);
-      pixSource.cover = pixCoverCtx.getImageData(0, 0, PIXEL_GRID, PIXEL_GRID).data;
-    }
-
-    function pixelsFrame(ctx, w, h) {
-      const has = chordFix.has && chordFix.intervals.length > 0;
-      const key = has ? chordFix.root + ':' + chordFix.intervals.join(',') : '';
-      if (key !== pixMask.key) {
-        pixMask = { key, cells: has ? triadBlockMask(chordFix.root, chordFix.intervals, PIXEL_GRID, PIXEL_BLOCK, PIXEL_SHARE) : null };
+    // PIXELS: the mood image on the 64-cell grid, its cells moved and lifted by the beat, with the playing song's cover blended over it.
+    // The displacement pattern is seeded once, separately from MIX's, so only its size follows the music.
+    const pixelsJitter = (function () {
+      let s = 1337;
+      const a = new Float32Array(GRID_SIZE * GRID_SIZE * 2);
+      for (let i = 0; i < a.length; i++) {
+        s = (s * 16807) % 2147483647;
+        a[i] = (((s - 1) / 2147483646) - 0.5) * 8.0;
       }
-      const side = Math.min(w, h);
-      const x0 = (w - side) / 2, y0 = (h - side) / 2;
-      ctx.fillStyle = '#070910';
-      ctx.fillRect(0, 0, w, h);
-      ctx.imageSmoothingEnabled = true;       // the base stays soft; only the cover is in pixels
-      if (feelingLoaded) ctx.drawImage(feelingBuffer, x0, y0, side, side);
-      if (pixMask.cells && pixSource.cover) {
-        composePixels(pixMask.cells, PIXEL_GRID, PIXEL_BLOCK, pixSource.cover, flashLift(chordSinceNow()), pixOverlayImage.data);
-        pixOverlayCtx.putImageData(pixOverlayImage, 0, 0);
-        ctx.imageSmoothingEnabled = false;
-        ctx.drawImage(pixOverlayCanvas, x0, y0, side, side);
-        ctx.imageSmoothingEnabled = true;     // the other modes expect smoothing on
+      return a;
+    })();
+    const pixelsOut = mosaicCtx.createImageData(GRID_SIZE, GRID_SIZE);
+    const blendBuf = new Uint8ClampedArray(GRID_SIZE * GRID_SIZE * 4);
+    // The playing song's cover, square-cropped to the grid. A missing cover leaves the mood picture alone.
+    function loadCoverImage(artUrl) {
+      const token = ++coverToken;
+      coverLoaded = false;
+      if (!artUrl) return;
+      const img = new Image();
+      img.onload = () => {
+        if (token !== coverToken || !img.naturalWidth || !img.naturalHeight) return;
+        const side = Math.min(img.naturalWidth, img.naturalHeight);
+        coverCtx.imageSmoothingEnabled = true;
+        coverCtx.clearRect(0, 0, GRID_SIZE, GRID_SIZE);
+        coverCtx.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side,
+                           0, 0, GRID_SIZE, GRID_SIZE);
+        coverLoaded = true;
+      };
+      img.onerror = () => { if (token === coverToken) coverLoaded = false; };
+      img.src = '/api/mood-cover-image?library=0&art_url=' + encodeURIComponent(artUrl);
+    }
+
+    function updatePixelsBeat(beatPulse, soundPower) {
+      if (!feelingLoaded && !coverLoaded) {
+        mosaicCtx.clearRect(0, 0, GRID_SIZE, GRID_SIZE);
+        return;
       }
+      const f = feelingLoaded ? feelingCtx.getImageData(0, 0, GRID_SIZE, GRID_SIZE).data : null;
+      const c = coverLoaded ? coverCtx.getImageData(0, 0, GRID_SIZE, GRID_SIZE).data : null;
+      let src = f || c;
+      if (f && c) {
+        // The cover over the mood picture: its share starts at 45% and reaches all of it as the sound rises
+        const a = Math.min(1.0, 0.45 + soundPower * 0.55);
+        for (let i = 0; i < f.length; i += 4) {
+          blendBuf[i] = c[i] * a + f[i] * (1 - a);
+          blendBuf[i + 1] = c[i + 1] * a + f[i + 1] * (1 - a);
+          blendBuf[i + 2] = c[i + 2] * a + f[i + 2] * (1 - a);
+          blendBuf[i + 3] = 255;
+        }
+        src = blendBuf;
+      }
+      const amp = BEAT_MOTION_CELLS * Math.min(1, 0.35 * beatPulse + 0.65 * soundPower);
+      beatPixelCells(src, pixelsJitter, GRID_SIZE, amp, BEAT_LIFT * beatPulse, pixelsOut.data);
+      mosaicCtx.putImageData(pixelsOut, 0, 0);
     }
 
     function syncCanvasGeometry() {
       if (!moodCanvas) return;
-      if (visualMode === 'mosaic' && !PIXELS_CHORD) {
+      if (visualMode === 'mosaic') {
         if (moodCanvas.width !== 64 || moodCanvas.height !== 64) {
           moodCanvas.width = 64;
           moodCanvas.height = 64;
@@ -2385,7 +2288,7 @@ def render_mood_html() -> str:
       smoothRingMod = smoothRingMod + (shape.ringMod - smoothRingMod) * 0.10;
       smoothRayDensity = smoothRayDensity + (shape.rays - smoothRayDensity) * 0.10;
 
-      const energy = Math.min(1.0, Math.max(0.15, smoothEnergy + (micActive ? roomVibeLevel * 0.25 : 0)));
+      const energy = Math.min(1.0, Math.max(0.15, smoothEnergy));
       let fieldSat = Math.min(0.95, Math.max(0.22, 0.42 + 0.36 * energy));
       let fieldVal = Math.min(0.65, Math.max(0.14, 0.18 + 0.20 * energy));
       if (minor) {
@@ -2427,7 +2330,7 @@ def render_mood_html() -> str:
       ctx.fillRect(0, 0, W, H);
 
       // 1b) In MIX mode, composite the 64x64 sound-reactive pixel mosaic inside the ring field
-      if (visualMode === 'mix' && (feelingLoaded || coverLoaded)) {
+      if (visualMode === 'mix' && feelingLoaded) {
         ctx.save();
         const mosRadius = minDim * (isEmbedded ? 0.47 : 0.43);
         ctx.beginPath();
@@ -2452,7 +2355,7 @@ def render_mood_html() -> str:
       const ringFreq = (0.6 + (bpm / 120.0)) + smoothRingMod * 0.8;
       const phase = (posS * (bpm / 60.0) * 0.32) % 1000.0;
       const phaseR = phase * ringFreq / 1.6;
-      const surge = Math.min(1.0, 0.52 + 0.48 * Math.max(energy * 0.75, beatPulse * 0.85 + (micActive ? micPeakImpulse * 0.5 : 0)));
+      const surge = Math.min(1.0, 0.52 + 0.48 * Math.max(energy * 0.75, beatPulse * 0.85));
 
       // 2) Radiating starburst rays
       const colRay = hsvToRgb(smoothHue + 0.04, Math.max(0.65, fieldSat * 0.95), Math.max(0.65, 0.45 + 0.45 * energy));
@@ -2602,7 +2505,7 @@ def render_mood_html() -> str:
 
         // Dynamic volume & intensity level
         const volumeLevel = Math.max(0.12, Math.min(1.0,
-          (soundPower * 0.65) + (energy * 0.40) + (beatPulse * 0.32) + (micActive ? roomVibeLevel * 0.35 : 0)
+          (soundPower * 0.65) + (energy * 0.40) + (beatPulse * 0.32)
         ));
         const amp = H * (0.018 + 0.082 * volumeLevel) * (1.0 + chordFlashIntensity * 0.35);
 
@@ -2928,36 +2831,6 @@ def render_mood_html() -> str:
     }
 
     // Stable random seed & pseudo-random permutation table for album cover pixels
-    let pixelPermutation = new Int32Array(GRID_SIZE * GRID_SIZE);
-    let pixelThresholds = new Float32Array(GRID_SIZE * GRID_SIZE);
-    let pixelJitter = new Float32Array(GRID_SIZE * GRID_SIZE * 2);
-
-    function reseedPixelRandomizer(seed) {
-      let s = seed % 2147483647;
-      if (s <= 0) s += 2147483646;
-      function rnd() {
-        s = (s * 16807) % 2147483647;
-        return (s - 1) / 2147483646;
-      }
-
-      const total = GRID_SIZE * GRID_SIZE;
-      for (let i = 0; i < total; i++) {
-        pixelPermutation[i] = i;
-        pixelThresholds[i] = rnd();
-        // Random spatial jitter offset for mosaic scattering
-        pixelJitter[i * 2] = (rnd() - 0.5) * 8.0;
-        pixelJitter[i * 2 + 1] = (rnd() - 0.5) * 8.0;
-      }
-      // Shuffle pixel permutation so album art is heavily scrambled/randomized
-      for (let i = total - 1; i > 0; i--) {
-        const j = Math.floor(rnd() * (i + 1));
-        const tmp = pixelPermutation[i];
-        pixelPermutation[i] = pixelPermutation[j];
-        pixelPermutation[j] = tmp;
-      }
-    }
-    reseedPixelRandomizer(1337);
-
     // Load feeling image (background)
     function loadFeelingImage(mood) {
       const img = new Image();
@@ -2968,21 +2841,6 @@ def render_mood_html() -> str:
       };
       img.onerror = () => { feelingLoaded = false; };
       img.src = `/api/mood-feeling-image?mood=${encodeURIComponent(mood)}&t=${currentLoadSeed}`;
-    }
-
-    // Load album cover (foreground pixels)
-    function loadCoverImage(mood, artUrl) {
-      const img = new Image();
-      img.onload = () => {
-        coverCtx.clearRect(0, 0, GRID_SIZE, GRID_SIZE);
-        // Draw into 64x64 buffer with pixelated quality
-        coverCtx.imageSmoothingEnabled = false;
-        coverCtx.drawImage(img, 0, 0, GRID_SIZE, GRID_SIZE);
-        coverLoaded = true;
-        snapshotPixelCover(img);
-      };
-      img.onerror = () => { coverLoaded = false; };
-      img.src = `/api/mood-cover-image?mood=${encodeURIComponent(mood)}&art_url=${encodeURIComponent(artUrl || '')}&t=${currentLoadSeed}`;
     }
 
     const chordOverlay = document.getElementById('chord-overlay');
@@ -3012,7 +2870,6 @@ def render_mood_html() -> str:
       try {
         const data = JSON.parse(event.data);
         currentState = data;
-        noteChordState(data);
         lastEventTime = performance.now();
         renderChord(data);
 
@@ -3030,8 +2887,7 @@ def render_mood_html() -> str:
         // A borderline stretch is shown as both moods rather than a guess.
         // The feeling ("FRUSTRATED", "LONGING") when the timeline has one;
         // loadFeelingImage uses the specific feeling (which has its own pixel
-        // art in static/images/moods/<feeling>/), while loadCoverImage uses
-        // the feeling/mood target in moodart.MOOD_TARGETS.
+        // art in static/images/moods/<feeling>/).
         const word = (data.mood_feeling || mood).toUpperCase();
         const moodText = (data.mood_feeling || !data.mood_alt ? word : `${word} ↔ ${data.mood_alt.toUpperCase()}`)
           + (data.mood_contrast ? ` · ${data.mood_contrast}` : '');
@@ -3059,100 +2915,23 @@ def render_mood_html() -> str:
         if (artUrl !== currentArtUrl) {
           currentArtUrl = artUrl;
           needReload = true;
+          loadCoverImage(artUrl);
         }
-        // PIXELS keeps its base and cover until the song or mood changes; the 9-beat reload is for the other modes
-        if (!(PIXELS_CHORD && visualMode === 'mosaic') && (!window.lastBeat || Math.abs(currentBeat - window.lastBeat) >= 9.0)) {
-          window.lastBeat = currentBeat;
+        // A new scene when the song or mood changes; the pixels move with the music in between
+        const songKey = artist + ' - ' + title;
+        if (songKey !== window.lastSongKey) {
+          window.lastSongKey = songKey;
           currentLoadSeed = Date.now();
-          reseedPixelRandomizer(Math.floor(currentBeat * 997 + Date.now()));
           needReload = true;
         }
 
-        if (needReload || !feelingLoaded || !coverLoaded) {
+        if (needReload || !feelingLoaded) {
           loadFeelingImage(currentFeeling);
-          loadCoverImage(currentFeeling, currentArtUrl);
         }
       } catch (e) {
         console.error('SSE parse error:', e);
       }
     };
-
-    function updateMosaicBuffer(beatPulse, soundPower) {
-      if (!feelingLoaded && !coverLoaded) return false;
-
-      const feelingImgData = feelingLoaded
-        ? feelingCtx.getImageData(0, 0, GRID_SIZE, GRID_SIZE)
-        : feelingCtx.createImageData(GRID_SIZE, GRID_SIZE);
-
-      const coverImgData = coverLoaded
-        ? coverCtx.getImageData(0, 0, GRID_SIZE, GRID_SIZE)
-        : coverCtx.createImageData(GRID_SIZE, GRID_SIZE);
-
-      const outImgData = mosaicCtx.createImageData(GRID_SIZE, GRID_SIZE);
-      const outData = outImgData.data;
-      const fData = feelingImgData.data;
-      const cData = coverImgData.data;
-
-      const cx = GRID_SIZE / 2;
-      const cy = GRID_SIZE / 2;
-
-      for (let y = 0; y < GRID_SIZE; y++) {
-        for (let x = 0; x < GRID_SIZE; x++) {
-          const pixelIndex = y * GRID_SIZE + x;
-          const byteIndex = pixelIndex * 4;
-
-          const fR = fData[byteIndex];
-          const fG = fData[byteIndex + 1];
-          const fB = fData[byteIndex + 2];
-          const fA = fData[byteIndex + 3];
-
-          const permIndex = pixelPermutation[pixelIndex];
-          const jitterX = pixelJitter[pixelIndex * 2] * (0.3 + soundPower * 0.7);
-          const jitterY = pixelJitter[pixelIndex * 2 + 1] * (0.3 + soundPower * 0.7);
-
-          const dx = x - cx;
-          const dy = y - cy;
-          const dist = Math.sqrt(dx * dx + dy * dy);
-          const radialPush = micPeakImpulse * 5.0 * (dist / (GRID_SIZE * 0.5));
-          const angle = Math.atan2(dy, dx);
-
-          let sampleX = Math.floor((permIndex % GRID_SIZE) + jitterX + Math.cos(angle) * radialPush);
-          let sampleY = Math.floor(Math.floor(permIndex / GRID_SIZE) + jitterY + Math.sin(angle) * radialPush);
-
-          sampleX = (sampleX % GRID_SIZE + GRID_SIZE) % GRID_SIZE;
-          sampleY = (sampleY % GRID_SIZE + GRID_SIZE) % GRID_SIZE;
-
-          const coverSampleIndex = (sampleY * GRID_SIZE + sampleX) * 4;
-          const cR = cData[coverSampleIndex];
-          const cG = cData[coverSampleIndex + 1];
-          const cB = cData[coverSampleIndex + 2];
-
-          const threshold = pixelThresholds[pixelIndex];
-          const showCover = soundPower > (threshold * 0.85);
-          const flash = beatPulse * 0.35 + micPeakImpulse * 0.4;
-
-          if (showCover) {
-            const coverAlpha = Math.min(1.0, 0.45 + soundPower * 0.55);
-            const r = cR * coverAlpha + fR * (1 - coverAlpha);
-            const g = cG * coverAlpha + fG * (1 - coverAlpha);
-            const b = cB * coverAlpha + fB * (1 - coverAlpha);
-
-            outData[byteIndex] = Math.min(255, r + (255 - r) * flash);
-            outData[byteIndex + 1] = Math.min(255, g + (255 - g) * flash);
-            outData[byteIndex + 2] = Math.min(255, b + (255 - b) * flash);
-            outData[byteIndex + 3] = 255;
-          } else {
-            outData[byteIndex] = Math.min(255, fR + (255 - fR) * (flash * 0.7));
-            outData[byteIndex + 1] = Math.min(255, fG + (255 - fG) * (flash * 0.7));
-            outData[byteIndex + 2] = Math.min(255, fB + (255 - fB) * (flash * 0.7));
-            outData[byteIndex + 3] = fA || 255;
-          }
-        }
-      }
-
-      mosaicCtx.putImageData(outImgData, 0, 0);
-      return true;
-    }
 
     // Listen to live captions stream for real-time speech sentiment & voice intonation
     const captionSource = new EventSource('/api/captions/stream');
@@ -3183,7 +2962,6 @@ def render_mood_html() -> str:
           currentMood = speechMood;
           sentimentDiv.textContent = currentMood.toUpperCase() + ' • LIVE SPEECH';
           loadFeelingImage(currentMood);
-          loadCoverImage(currentMood, currentArtUrl);
         }
       } catch (e) {
         console.error('Caption SSE error:', e);
@@ -3194,8 +2972,6 @@ def render_mood_html() -> str:
     function renderLoop(now) {
       requestAnimationFrame(renderLoop);
       updateMicMetrics();
-
-      valVibe.textContent = Math.round(roomVibeLevel * 100) + '%';
 
       const st = currentState || { status: 'Playing', position_s: 0, bpm: 120, energy: 0.5, mood: currentMood };
       const isPlaying = !currentState || currentState.status === 'Playing' || Boolean(currentState.is_playing);
@@ -3213,24 +2989,26 @@ def render_mood_html() -> str:
       // Music beat pulse: sharp spike on downbeat that decays smoothly
       const beatPulse = isPlaying ? Math.max(0.0, 1.0 - beatProgress * 1.6) : 0.0;
 
-      // Sound influence: Combined metric from Room Mic + Music Beat + Song Energy
+      // Sound influence: the song's energy and the sound level from its mood timeline, plus the beat. The room mic is not read.
       const songEnergy = (st.energy !== null && st.energy !== undefined) ? Number(st.energy) : 0.5;
-      const soundPower = Math.min(1.0,
-        (micActive ? (roomVibeLevel * 1.6 + micPeakImpulse * 0.6) : (songEnergy * 0.4))
-        + beatPulse * 0.45
-      );
+      const soundVector = (st.sound_level !== null && st.sound_level !== undefined) ? Number(st.sound_level) : null;
+      const soundLevel = Math.min(1.0, Math.max(0.0, soundVector === null ? songEnergy : (songEnergy + soundVector) / 2));
+      const soundPower = Math.min(1.0, soundLevel * 0.4 + beatPulse * 0.45);
+
+      // VU panel: the room level only while the mic is switched on by hand; otherwise the song's sound level
+      if (micActive) {
+        valVibe.textContent = Math.round(roomVibeLevel * 100) + '%';
+      } else {
+        valVibe.textContent = Math.round(soundLevel * 100) + '%';
+        setVuBars(soundLevel);
+      }
 
       // Update ambient glow behind canvas
       const glowScale = 1.0 + soundPower * 0.25;
       ambientGlow.style.transform = `scale(${glowScale})`;
 
-      if (visualMode === 'mosaic' && PIXELS_CHORD) {
-        pixelsFrame(moodCanvasCtx, moodCanvas.width, moodCanvas.height);
-        return;
-      }
-
       if (visualMode === 'mosaic' || visualMode === 'mix') {
-        updateMosaicBuffer(beatPulse, soundPower);
+        updatePixelsBeat(beatPulse, soundPower);
       }
 
       if (visualMode === 'rings' || visualMode === 'mix') {
@@ -3238,7 +3016,7 @@ def render_mood_html() -> str:
         return;
       }
 
-      if (feelingLoaded || coverLoaded) {
+      if (feelingLoaded) {
         moodCanvasCtx.clearRect(0, 0, moodCanvas.width, moodCanvas.height);
         moodCanvasCtx.drawImage(mosaicBuffer, 0, 0);
       }
@@ -3255,20 +3033,18 @@ def render_mood_html() -> str:
       .then(data => {
         if (data && !currentState) {
           currentState = data;
-          noteChordState(data);
           lastEventTime = performance.now();
           renderChord(data);
           currentMood = (data.mood || 'neutral').toLowerCase();
           currentFeeling = (data.mood_feeling || currentMood).toLowerCase();
           currentArtUrl = data.art_url || '';
           loadFeelingImage(currentFeeling);
-          loadCoverImage(currentFeeling, currentArtUrl);
+          loadCoverImage(currentArtUrl);
         }
       })
       .catch(() => {});
     loadFeelingImage(currentFeeling);
-    loadCoverImage(currentFeeling, '');
   </script>
 </body>
-</html>""".replace("/*__CHORD_MATH__*/", _CHORD_MATH_JS).replace("__CHORD_PIXELS__", "true" if _chord_pixels_enabled() else "false")
+</html>""".replace("/*__PIXELS_MATH__*/", _PIXELS_MATH_JS)
 
