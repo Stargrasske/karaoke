@@ -2476,25 +2476,93 @@ def render_mood_html() -> str:
       ctx.fillStyle = bgGrad;
       ctx.fillRect(0, 0, W, H);
 
-      // 1b) In MIX mode, composite the coherent cover/mood pixel wave softly inside the ring circle
+      // 1b) In MIX mode, composite a crisp circular LED pixel-tile medallion harmonized with the ring palette
       if (visualMode === 'mix' && (coverLoaded || feelingLoaded)) {
+        const bassNow = liveAudio.active && !liveAudio.silent ? liveAudio.bass : soundPower * 0.5;
+        const onsetNow = liveAudio.active && !liveAudio.silent ? liveAudio.onset : beatPulse * 0.5;
+        const mosRadius = minDim * (isEmbedded ? 0.43 : 0.39) * (1.0 + bassNow * 0.035);
+        const mosSize = mosRadius * 2.0;
+        const TILES = 36;
+        const cell = mosSize / TILES;
+        const gap = cell >= 9 ? 1.3 : 0.8;
+        const drawS = Math.max(1.5, cell - gap);
+        const pData = pixelsOut.data;
+        const splitCells = (onsetNow > 0.44 || starburstFlash > 0.35) ? 1 : 0;
+        const tintCol = samplePalette(pal.stops, 0.38);
+        const halfT = TILES * 0.5;
+        const startX = cx - mosRadius;
+        const startY = cy - mosRadius;
+
         ctx.save();
-        const mosRadius = minDim * (isEmbedded ? 0.44 : 0.40);
         ctx.beginPath();
         ctx.arc(cx, cy, mosRadius, 0, Math.PI * 2);
         ctx.clip();
-        ctx.imageSmoothingEnabled = true;
-        ctx.globalAlpha = Math.min(0.62, 0.34 + soundPower * 0.24);
-        const mosSize = mosRadius * 2.0;
-        ctx.drawImage(mosaicBuffer, cx - mosRadius, cy - mosRadius, mosSize, mosSize);
-        // Soft radial vignette at the mosaic perimeter so pixel tiles blend into the dark field
-        const edgeGrad = ctx.createRadialGradient(cx, cy, mosRadius * 0.48, cx, cy, mosRadius);
-        edgeGrad.addColorStop(0.0, 'rgba(7, 9, 16, 0.0)');
-        edgeGrad.addColorStop(0.75, 'rgba(7, 9, 16, 0.22)');
-        edgeGrad.addColorStop(1.0, rgbaStr(bgMid, 0.88));
-        ctx.globalAlpha = 1.0;
+
+        // Dark backing inside the medallion so micro-gaps read crisply
+        ctx.fillStyle = rgbaStr(pal.bg, 0.82);
+        ctx.fillRect(startX, startY, mosSize, mosSize);
+
+        for (let ty = 0; ty < TILES; ty++) {
+          const dy = ty + 0.5 - halfT;
+          const sy = Math.min(GRID_SIZE - 1, Math.floor((ty / TILES) * GRID_SIZE));
+          const py = startY + ty * cell;
+          for (let tx = 0; tx < TILES; tx++) {
+            const dx = tx + 0.5 - halfT;
+            const normD = Math.hypot(dx, dy) / halfT;
+            if (normD > 1.02) continue;
+            const sx = Math.min(GRID_SIZE - 1, Math.floor((tx / TILES) * GRID_SIZE));
+            const idx = (sy * GRID_SIZE + sx) * 4;
+            let r, g, b;
+            if (splitCells > 0) {
+              const sxL = Math.max(0, sx - splitCells);
+              const sxR = Math.min(GRID_SIZE - 1, sx + splitCells);
+              r = pData[(sy * GRID_SIZE + sxL) * 4];
+              g = pData[idx + 1];
+              b = pData[(sy * GRID_SIZE + sxR) * 4 + 2];
+            } else {
+              r = pData[idx];
+              g = pData[idx + 1];
+              b = pData[idx + 2];
+            }
+            // Gently harmonize tile color with the active ring palette so cover + rings belong together
+            r = Math.round(r * 0.80 + tintCol[0] * 0.20);
+            g = Math.round(g * 0.80 + tintCol[1] * 0.20);
+            b = Math.round(b * 0.80 + tintCol[2] * 0.20);
+            // Smooth edge feathering so tiles melt into the outer ring field
+            const tileAlpha = Math.min(0.76, (0.46 + soundPower * 0.26) * (1.0 - Math.pow(normD, 3.0) * 0.82));
+            ctx.fillStyle = `rgba(${r},${g},${b},${tileAlpha.toFixed(3)})`;
+            ctx.fillRect(startX + tx * cell, py, drawS, drawS);
+          }
+        }
+
+        // Soft perimeter vignette + subtle center contrast cradle behind the soundwave & triad
+        const edgeGrad = ctx.createRadialGradient(cx, cy, mosRadius * 0.35, cx, cy, mosRadius);
+        edgeGrad.addColorStop(0.0, 'rgba(5, 7, 13, 0.14)');
+        edgeGrad.addColorStop(0.68, 'rgba(5, 7, 13, 0.22)');
+        edgeGrad.addColorStop(1.0, rgbaStr(bgMid, 0.96));
         ctx.fillStyle = edgeGrad;
-        ctx.fillRect(cx - mosRadius, cy - mosRadius, mosSize, mosSize);
+        ctx.fillRect(startX, startY, mosSize, mosSize);
+        ctx.restore();
+
+        // Radial LED spectrum ticks bridging the pixel medallion rim to the outer FFT rings
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        const SPOKES = 48;
+        for (let k = 0; k < SPOKES; k++) {
+          const ang = (k / SPOKES) * Math.PI * 2 - Math.PI * 0.5;
+          const sym = Math.abs((k / SPOKES) * 2 - 1);
+          const bVal = smoothBands[Math.min(31, Math.floor(sym * 31))];
+          const tickLen = (4 + bVal * minDim * 0.055);
+          const r0 = mosRadius * 0.96;
+          const r1 = r0 + tickLen;
+          const colT = samplePalette(pal.stops, sym * 0.85);
+          ctx.beginPath();
+          ctx.moveTo(cx + Math.cos(ang) * r0, cy + Math.sin(ang) * r0);
+          ctx.lineTo(cx + Math.cos(ang) * r1, cy + Math.sin(ang) * r1);
+          ctx.strokeStyle = rgbaStr(colT, 0.28 + bVal * 0.58);
+          ctx.lineWidth = Math.max(1.8, (minDim / 720) * 2.6);
+          ctx.stroke();
+        }
         ctx.restore();
       }
 
