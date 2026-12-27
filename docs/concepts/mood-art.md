@@ -70,18 +70,19 @@ Decoded thumbnails are cached in memory (`MAX_THUMBS` = 4096, enough for the who
 
 ## Known issues
 
-- **Too many pixels.** The 64 × 64 mosaic at stage size puts 4096 cells on one square, and the vision check (below) found the feeling images read fine at that size. The problem is probably the mosaic, not the feeling images. Which surface does this come from: the `PIXELS` view, the `/api/mood-art` coin flip, or the TUI? Answer decides what to change.
+- **Too many pixels.** The stage draws a 64 × 64 mosaic: a blend of the feeling image and the cover, each stretched to 64 × 64 (`updateMosaicBuffer`, `stage_view.py` ~2873; cover draw at ~2776). In the default `mix` mode it is a sharp circle at 46–76% opacity over the rings (~2225); in `mosaic` mode it fills the square. At 640 px (10 px cells) the feeling images show heavy per-cell dithering, and the same-mood rings at 64 look calmer. Grain follows the mood's contrast: `angry` is busiest, `calm` smoothest (stage-scale check, 2026-12-27).
+- **Covers are mostly landscape.** Of 935 cached covers, 585 are 16:9 and 70 of those have black side bars. The mosaic stretches every cover to a square, so a 16:9 image is squeezed. The colour score (`mood_score`) also sees the whole frame, bars included.
 - **The still ignores the mood's colours.** A "happy" still is drawn in the key's palette. The vision check of the 1920 × 1080 sample said it reads as warm and tense rather than happy.
 - **Non-deterministic `/api/mood-art`.** The coin flip makes the same request return different pictures.
 - **Cold start.** Covers are decoded on demand until the startup warm-up finishes (about 935 decodes, a few minutes at low priority).
 - **Covers are scored by colour only.** A cover that fits the colours can show for any feeling. Nothing checks the content.
 
-## Vision check (2026-12-27)
+## Vision check (2026-12-27, native size)
 
-Four samples were rendered from the running stage API and read with the vision tool:
+Four samples were rendered from the running stage API at native size (not stage scale; the 10 px-cell check is in Known issues). Read with the vision tool:
 
 - Mood still, `happy`, key A minor, 120 BPM: one clear subject (glowing rings), calm, no clutter, title plate legible. It reads warm and tense; the palette does not look happy.
-- Cover, `sad`: a real album cover (Portishead, *Dummy*), moody blue. It is a real artwork, not a generated one.
+- Cover, `sad`: a 1280 × 720 frame with black side bars and a centred photo in blue light. The vision read guessed Portishead, *Dummy*; that is unverified. It is a photo, not a generated image.
 - Feeling image, `angry`: a fire field with sparks, readable at 64 × 64.
 - Computed mosaic, `tender`: clouds and pastel colours, readable as a picture; no distracting noise.
 
