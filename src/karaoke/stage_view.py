@@ -3227,26 +3227,178 @@ def render_mood_html() -> str:
       drawDiffractionStarburst(ctx, cx, cy, minDim, tSec, Math.max(starburstFlash, sig.bass > 0.48 ? sig.bass : 0.16), smoothHue);
     }
 
-    function renderCleanPixelsMode(ctx, W, H, sig) {
-      ctx.fillStyle = '#05070c';
-      ctx.fillRect(0, 0, W, H);
-      const box = Math.min(W, H) * (IS_EMBEDDED ? 0.96 : 0.88);
-      const bx = (W - box) * 0.5;
-      const by = (H - box) * 0.5;
-      ctx.save();
-      ctx.imageSmoothingEnabled = false;
-      ctx.drawImage(mosaicBuffer, bx, by, box, box);
-      ctx.restore();
+    const pixelEqPeaks = new Float32Array(32);
 
-      // 32-band live FFT bars along the lower edge
-      const barW = box / 32;
-      const barBaseY = by + box;
-      for (let i = 0; i < 32; i++) {
-        const bh = Math.max(2, smoothBands[i] * box * 0.28);
-        const col = hsvToRgb((smoothHue + (i / 32) * 0.35) % 1, 0.86, 0.96);
-        ctx.fillStyle = rgbaStr(col, 0.82);
-        ctx.fillRect(bx + i * barW + 1.5, barBaseY - bh, Math.max(2, barW - 3), bh);
+    function renderCleanPixelsMode(ctx, W, H, tSec, sig) {
+      const palKey = MOOD_TO_RING_PALETTE[currentFeeling] || 'cosmic';
+      const pal = RING_PALETTES[palKey] || RING_PALETTES.cosmic;
+      const cx = W * 0.5, cy = H * 0.5;
+
+      // 1) Rich palette-matched nocturnal backdrop (eliminates dead black bars on 16:9)
+      const bgGrad = ctx.createRadialGradient(cx, cy, 10, cx, cy, Math.max(W, H) * 0.72);
+      bgGrad.addColorStop(0.0, rgbaStr(lerpRgb(pal.bg, pal.stops[1], 0.22 + sig.bass * 0.14), 1.0));
+      bgGrad.addColorStop(0.6, rgbaStr(pal.bg, 1.0));
+      bgGrad.addColorStop(1.0, 'rgb(4, 5, 10)');
+      ctx.fillStyle = bgGrad;
+      ctx.fillRect(0, 0, W, H);
+
+      // Soft ambient cover reflection in the wings on widescreen /mood
+      if (!IS_EMBEDDED && (coverLoaded || feelingLoaded)) {
+        ctx.save();
+        ctx.globalAlpha = 0.14 + sig.rms * 0.08;
+        ctx.imageSmoothingEnabled = true;
+        ctx.drawImage(mosaicBuffer, 0, 0, W, H);
+        const wingVig = ctx.createRadialGradient(cx, cy, Math.min(W, H) * 0.25, cx, cy, Math.max(W, H) * 0.65);
+        wingVig.addColorStop(0.0, 'rgba(5, 7, 12, 0.25)');
+        wingVig.addColorStop(1.0, 'rgba(4, 5, 10, 0.92)');
+        ctx.globalAlpha = 1.0;
+        ctx.fillStyle = wingVig;
+        ctx.fillRect(0, 0, W, H);
+        ctx.restore();
       }
+
+      const box = Math.min(W, H) * (IS_EMBEDDED ? 0.95 : 0.86);
+      const bx = Math.round((W - box) * 0.5);
+      const by = Math.round((H - box) * 0.5);
+
+      // Subtle glowing frame behind the LED pixel matrix
+      ctx.save();
+      ctx.fillStyle = '#04060b';
+      ctx.fillRect(bx - 3, by - 3, box + 6, box + 6);
+
+      // 2) Crisp 48x48 LED pixel-tile matrix with micro-gaps and onset chromatic pop
+      const TILES = 48;
+      const cell = box / TILES;
+      const gap = cell >= 10 ? 1.4 : 0.8;
+      const drawS = Math.max(1.5, cell - gap);
+      const pData = pixelsOut.data;
+      const hasPixels = coverLoaded || feelingLoaded;
+      const splitCells = (sig.onset > 0.42 || starburstFlash > 0.35) ? 1 : 0;
+      const halfT = TILES * 0.5;
+
+      for (let ty = 0; ty < TILES; ty++) {
+        const sy = Math.min(GRID_SIZE - 1, Math.floor((ty / TILES) * GRID_SIZE));
+        const py = by + ty * cell;
+        for (let tx = 0; tx < TILES; tx++) {
+          const sx = Math.min(GRID_SIZE - 1, Math.floor((tx / TILES) * GRID_SIZE));
+          const px = bx + tx * cell;
+          let r, g, b;
+          if (hasPixels) {
+            const idx = (sy * GRID_SIZE + sx) * 4;
+            if (splitCells > 0) {
+              const sxL = Math.max(0, sx - splitCells);
+              const sxR = Math.min(GRID_SIZE - 1, sx + splitCells);
+              r = pData[(sy * GRID_SIZE + sxL) * 4];
+              g = pData[idx + 1];
+              b = pData[(sy * GRID_SIZE + sxR) * 4 + 2];
+            } else {
+              r = pData[idx];
+              g = pData[idx + 1];
+              b = pData[idx + 2];
+            }
+          } else {
+            const d = Math.hypot(tx - halfT, ty - halfT) / halfT;
+            const pulse = 0.5 + 0.5 * Math.sin(d * 10 - tSec * 3.5);
+            const c = samplePalette(pal.stops, Math.min(1, d * 0.8 + pulse * 0.2));
+            r = Math.round(c[0] * (0.35 + 0.65 * pulse));
+            g = Math.round(c[1] * (0.35 + 0.65 * pulse));
+            b = Math.round(c[2] * (0.35 + 0.65 * pulse));
+          }
+
+          // Subtle radial bass ring shimmer across tiles
+          const nd = Math.hypot(tx - halfT, ty - halfT) / halfT;
+          const ringGlow = Math.max(0, Math.sin(nd * 11.0 - tSec * 4.2)) * sig.bass * 0.24;
+          if (ringGlow > 0.02) {
+            const accent = samplePalette(pal.stops, Math.min(1, 1.0 - nd * 0.7));
+            r = Math.min(255, Math.round(r + accent[0] * ringGlow));
+            g = Math.min(255, Math.round(g + accent[1] * ringGlow));
+            b = Math.min(255, Math.round(b + accent[2] * ringGlow));
+          }
+
+          ctx.fillStyle = `rgb(${r},${g},${b})`;
+          ctx.fillRect(px, py, drawS, drawS);
+        }
+      }
+
+      // Dark bottom gradient scrim so pixel EQ + oscilloscope pop over bright album covers
+      const scrim = ctx.createLinearGradient(0, by + box * 0.58, 0, by + box);
+      scrim.addColorStop(0.0, 'rgba(4, 6, 12, 0.0)');
+      scrim.addColorStop(0.55, 'rgba(4, 6, 12, 0.42)');
+      scrim.addColorStop(1.0, 'rgba(4, 6, 12, 0.84)');
+      ctx.fillStyle = scrim;
+      ctx.fillRect(bx, by + box * 0.58, box, box * 0.42);
+
+      // 3) Stair-stepped 8-bit pixel live oscilloscope across lower-mid
+      const waveY = by + box * 0.66;
+      const waveAmp = box * (0.045 + 0.095 * Math.min(1, sig.rms * 0.85 + sig.bass * 0.4));
+      const steps = 48;
+      const stepW = box / steps;
+      const qUnit = Math.max(3, Math.round(cell * 0.55));
+      const tracePixelWave = (yOff) => {
+        ctx.beginPath();
+        for (let i = 0; i < steps; i++) {
+          const wVal = smoothWave[Math.min(63, Math.floor((i / steps) * 64))];
+          const qy = waveY + Math.round((wVal * waveAmp) / qUnit) * qUnit + yOff;
+          const x0 = bx + i * stepW;
+          if (i === 0) ctx.moveTo(x0, qy);
+          else ctx.lineTo(x0, qy);
+          ctx.lineTo(x0 + stepW, qy);
+        }
+      };
+      tracePixelWave(2);
+      ctx.strokeStyle = 'rgba(4, 5, 10, 0.85)';
+      ctx.lineWidth = Math.max(5, cell * 0.55);
+      ctx.stroke();
+
+      tracePixelWave(0);
+      ctx.strokeStyle = rgbaStr(pal.wave, 0.92);
+      ctx.lineWidth = Math.max(2.5, cell * 0.28);
+      ctx.stroke();
+
+      tracePixelWave(0);
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.92)';
+      ctx.lineWidth = 1.2;
+      ctx.stroke();
+
+      // 4) Curated palette segmented LED pixel-EQ bars with gravity peak-hold caps
+      const BARS = 32;
+      const barW = box / BARS;
+      const maxEqH = box * 0.24;
+      const brickH = Math.max(4, Math.round(cell * 0.46));
+      const brickGap = 2;
+      const brickStep = brickH + brickGap;
+      const baseY = by + box - 4;
+
+      for (let i = 0; i < BARS; i++) {
+        const val = Math.min(1.0, smoothBands[i] * 1.15);
+        if (val > pixelEqPeaks[i]) pixelEqPeaks[i] = val;
+        else pixelEqPeaks[i] = Math.max(0, pixelEqPeaks[i] - 0.012);
+
+        const colX = bx + i * barW + 2;
+        const colW = Math.max(2, barW - 4);
+        const litBricks = Math.floor((val * maxEqH) / brickStep);
+        const maxBricks = Math.max(1, Math.floor(maxEqH / brickStep));
+
+        for (let b = 0; b < litBricks; b++) {
+          const frac = b / maxBricks;
+          const col = samplePalette(pal.stops, frac);
+          ctx.fillStyle = rgbaStr(col, 0.78 + 0.20 * frac);
+          ctx.fillRect(colX, baseY - (b + 1) * brickStep, colW, brickH);
+        }
+
+        // Peak-hold pixel cap
+        const peakBrick = Math.floor((pixelEqPeaks[i] * maxEqH) / brickStep);
+        if (peakBrick > 0) {
+          ctx.fillStyle = 'rgba(255, 250, 236, 0.94)';
+          ctx.fillRect(colX, baseY - (peakBrick + 1) * brickStep, colW, Math.max(2, brickH - 1));
+        }
+      }
+
+      // Crisp luminous palette border around the pixel display
+      ctx.strokeStyle = rgbaStr(pal.stops[1], 0.45 + sig.bass * 0.35);
+      ctx.lineWidth = 2;
+      ctx.strokeRect(bx - 1, by - 1, box + 2, box + 2);
+      ctx.restore();
     }
 
     // Load feeling image (background fallback when no cover exists)
@@ -3449,7 +3601,7 @@ def render_mood_html() -> str:
         return;
       }
 
-      renderCleanPixelsMode(moodCanvasCtx, moodCanvas.width, moodCanvas.height, sig);
+      renderCleanPixelsMode(moodCanvasCtx, moodCanvas.width, moodCanvas.height, tSec, sig);
     }
 
     // Apply initial visual mode (sets canvas dimensions & active pill)
