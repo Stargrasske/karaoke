@@ -187,6 +187,32 @@ This reference is generated from Python docstrings with `mkdocstrings`.
 
 ::: karaoke.moodframe
 
+## Mood Pictures: HTTP and Tools
+
+Two services serve mood pictures. The stage (`:8765`, `karaoke-ctrl-api`) runs live with its original endpoints. The preview (`:8770`, `karaoke-moodpic`) is the new API. It listens on 127.0.0.1 only and has no auth, like the other control APIs. Both read the same base images. The design is in [concepts/mood-art.md](concepts/mood-art.md).
+
+| Service | Call | Returns |
+|---|---|---|
+| `:8765` | `GET /api/mood-feeling-image?mood=<mood>` | a base image from the mood folder, at random: scenes and ring images alike |
+| `:8765` | `GET /api/mood-cover-image?mood=<mood>` | a cached cover, scored by colour |
+| `:8765` | `GET /api/mood-still`, `/api/mood-art`, `/api/mood-pixels` | the 1920 × 1080 still, the coin-flip picture and the 32 × 32 grid (unchanged) |
+| `:8770` | `GET /api/mood-image?mood=<mood>&seed=0&mode=mix&cells=64&px=512&energy=0.5` | the picture as PNG (`seed` must be 0 or more). Headers: `X-Mood-Source` (`cover`, `feeling`, `cover+feeling` or `rings`), `X-Ring-Score`, `X-Cover-Score` (`-` if none), `X-Seed`, `X-Mode` |
+| `:8770` | `GET /api/moods` | every mood folder with its `scenes` and `rings` counts |
+| `:8770` | `POST /api/mood-bases?mood=<mood>&count=2` | the creation call: writes `ring-NN.png` into that mood's folder (`count` 1 to 10). Existing files are kept |
+| `:8770` | `GET /api/live` | the song on stage now, with its `seed`, `mood_feeling` and `energy`. Cached for 2.5 s. `live: false` when the stage does not answer |
+| `:8770` | `GET /` | a viewer. It follows the stage, or you set mood, seed, energy, cells (64, 32 or 16) and mode (`mix` default, `rings`, `mosaic`) by hand |
+
+Create base images without the API:
+
+    .venv/bin/python -m karaoke.moodpic add-bases --count 2
+    .venv/bin/python -m karaoke.moodpic add-bases --mood sad --count 1
+
+Scene images (`1.png`, `2.png`) come from `scripts/generate_mood_images.py`, which registers `2.png` for all 27 moods and `1.png` for 8. It writes the registered images that are missing; `--force` rewrites them. Nineteen `1.png` files were not made by it; see [concepts/mood-art.md](concepts/mood-art.md). Ring images have their own names (`ring-NN.png`), so the two never overwrite each other.
+
+::: karaoke.moodpic
+
+::: karaoke.moodpic_web
+
 ## Free-Text Mood and Vibe Matching
 
 ::: karaoke.mood_match
@@ -491,6 +517,15 @@ This reference is generated from Python docstrings with `mkdocstrings`.
 ## Live Queue
 
 ::: karaoke.live_queue
+
+
+## Playlist Analysis
+
+::: karaoke.playlist_analysis
+
+## Youtube Views
+
+::: karaoke.youtube_views
 
 ## `GET /api/workers/status`
 
