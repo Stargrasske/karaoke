@@ -247,7 +247,7 @@ LIVE_VIZ_HTML = r"""<!DOCTYPE html>
     <div class="bar-group">
       <div class="brand">
         LIVE VISUALIZER PREVIEW
-        <a href="/" title="Back to static chord-picture preview">← static preview</a>
+        <a href="/static" title="Static chord-picture preview">static preview →</a>
       </div>
       <div class="mode-pills" role="group" aria-label="Visualizer concept">
         <button type="button" class="pill" data-mode="combined">1 · RINGS + WAVE</button>

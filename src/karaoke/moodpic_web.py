@@ -142,14 +142,15 @@ document.querySelectorAll("#mood,#seed,#energy,#cells,#base,#chord,#since,input[
 
 
 @app.get("/", response_class=HTMLResponse)
-def viewer() -> str:
-    return VIEWER_HTML
-
-
 @app.get("/live", response_class=HTMLResponse)
 def live_visualizer() -> str:
     """Live audio-reactive visualizer preview (4 switchable concepts)."""
     return LIVE_VIZ_HTML
+
+
+@app.get("/static", response_class=HTMLResponse)
+def viewer() -> str:
+    return VIEWER_HTML
 
 
 @app.get("/api/audio/frame")

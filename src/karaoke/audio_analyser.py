@@ -213,6 +213,9 @@ class LiveAudioAnalyser:
         self._smooth_high = 0.0
         self._smooth_rms = 0.0
         self._smooth_onset = 0.0
+        # Slow-adapting peak RMS for automatic gain control (keeps low speaker
+        # volume lively without amplifying background noise during silence).
+        self._peak_rms = 0.12
 
     def resolve_source(self) -> str:
         """Resolve the PipeWire/PulseAudio output monitor source name."""
@@ -356,7 +359,17 @@ class LiveAudioAnalyser:
                     hop = np.frombuffer(chunk, dtype=np.int16).astype(np.float32) / 32768.0
                     ring = np.roll(ring, -HOP_SIZE)
                     ring[-HOP_SIZE:] = hop
-                    raw, prev_mag = analyze_pcm_frame(ring, prev_mag=prev_mag)
+                    hop_rms = float(np.sqrt(np.mean(hop * hop)))
+                    if hop_rms >= SILENCE_RMS:
+                        if hop_rms > self._peak_rms:
+                            self._peak_rms = self._peak_rms * 0.72 + hop_rms * 0.28
+                        else:
+                            self._peak_rms = max(0.03, self._peak_rms * 0.994)
+                        gain = min(10.0, 0.34 / max(0.03, self._peak_rms))
+                        scaled = np.clip(ring * gain, -1.0, 1.0)
+                    else:
+                        scaled = ring
+                    raw, prev_mag = analyze_pcm_frame(scaled, prev_mag=prev_mag)
                     self._smooth_and_store(raw, source=source)
             except Exception as exc:
                 log.debug("audio_analyser: read loop error: %s", exc)

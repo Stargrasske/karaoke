@@ -19,7 +19,7 @@ import urllib.parse
 from typing import Any, AsyncGenerator, Dict, List, Optional
 
 import httpx
-from fastapi import FastAPI, HTTPException, Query, Request
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
@@ -296,6 +296,28 @@ def embedded_mood():
     start = html.index("    // Listen to live captions stream")
     end = html.index("    // Render loop running at 60 FPS", start)
     return html[:start] + html[end:]
+
+
+@app.get("/api/audio/frame")
+async def dashboard_audio_frame() -> dict:
+    """Latest desktop-monitor FFT + oscilloscope frame for /mood/embedded."""
+    from . import audio_analyser
+    return audio_analyser.get_analyser().snapshot(auto_start=True)
+
+
+@app.websocket("/ws/audio-analyser")
+async def dashboard_ws_audio_analyser(websocket: WebSocket) -> None:
+    """Stream live desktop-monitor audio analysis frames at ~30 fps to /mood/embedded."""
+    from . import audio_analyser
+    await websocket.accept()
+    analyser = audio_analyser.get_analyser()
+    analyser.ensure_running()
+    try:
+        while True:
+            await websocket.send_json(analyser.snapshot(auto_start=True))
+            await asyncio.sleep(1.0 / 30.0)
+    except (WebSocketDisconnect, Exception):
+        return
 
 
 # The artwork bytes per art_url, so the card keeps its cover while the stage API is slow.

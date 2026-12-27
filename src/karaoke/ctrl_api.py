@@ -10,6 +10,7 @@ be exposed to the network.
 """
 from __future__ import annotations
 
+import asyncio
 import html
 import json
 import os
@@ -21,7 +22,7 @@ from contextlib import asynccontextmanager
 from typing import Any, Optional, List, Dict
 from urllib.parse import quote_plus
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 
@@ -1094,6 +1095,28 @@ def get_admin_clients() -> dict[str, Any]:
 def stage_mood():
     from karaoke.stage_view import render_mood_html
     return render_mood_html()
+
+
+@app.get("/api/audio/frame")
+async def ctrl_audio_frame() -> dict:
+    """Latest desktop-monitor FFT + oscilloscope frame."""
+    from . import audio_analyser
+    return audio_analyser.get_analyser().snapshot(auto_start=True)
+
+
+@app.websocket("/ws/audio-analyser")
+async def ctrl_ws_audio_analyser(websocket: WebSocket) -> None:
+    """Stream live desktop-monitor audio analysis frames at ~30 fps."""
+    from . import audio_analyser
+    await websocket.accept()
+    analyser = audio_analyser.get_analyser()
+    analyser.ensure_running()
+    try:
+        while True:
+            await websocket.send_json(analyser.snapshot(auto_start=True))
+            await asyncio.sleep(1.0 / 30.0)
+    except (WebSocketDisconnect, Exception):
+        return
 
 @app.get("/tv", response_class=HTMLResponse)
 def stage_page() -> HTMLResponse:

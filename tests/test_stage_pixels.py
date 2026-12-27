@@ -1,16 +1,13 @@
-"""The stage's pixel layer: the mood image, moved and lifted by the beat (MIX inside the rings, and PIXELS).
-
-The pixel math runs in Node, in the stage's own script. The page checks that the stage no longer fetches cover art
-and no longer reshuffles its pixels at random.
-"""
+"""The stage's live audio-reactive visualizer: coherent pixel wave, FFT rings, ASCII, Kaleido, and room-mic guards."""
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
 
 import pytest
 
-from karaoke import stage_view
+from karaoke import dashboard_api, stage_view
 
 NODE = shutil.which("node")
 needs_node = pytest.mark.skipif(NODE is None, reason="needs node to run the stage's script")
@@ -19,7 +16,7 @@ HARNESS = r"""
 const cases = JSON.parse(require('fs').readFileSync(0, 'utf8'));
 const out = cases.map((c) => {
   const o = new Uint8ClampedArray(c.n * c.n * 4);
-  beatPixelCells(Uint8ClampedArray.from(c.src), Float32Array.from(c.jitter), c.n, c.amp, c.lift, o);
+  coherentPixelWave(Uint8ClampedArray.from(c.src), c.n, c.tSec, c.rippleAmp, c.waveAmp, c.lift, c.wave, o);
   return Array.from(o);
 });
 console.log(JSON.stringify(out));
@@ -46,53 +43,54 @@ def _ramp(n: int) -> list:
 @needs_node
 def test_no_motion_and_no_lift_gives_the_image_back(tmp_path):
     n = 4
-    (out,) = _run(tmp_path, [{"n": n, "src": _ramp(n), "jitter": [4.0, -4.0] * (n * n),
-                              "amp": 0.0, "lift": 0.0}])
+    (out,) = _run(tmp_path, [{"n": n, "src": _ramp(n), "tSec": 0.0,
+                              "rippleAmp": 0.0, "waveAmp": 0.0, "lift": 0.0, "wave": [0.0] * 16}])
     assert out == _ramp(n)
 
 
 @needs_node
-def test_a_moved_cell_takes_its_neighbours_colour(tmp_path):
+def test_horizontal_wave_shifts_scanlines_coherently(tmp_path):
     n = 4
-    jitter = [0.0] * (n * n * 2)
-    jitter[5 * 2] = 4.0        # cell 5 = (x=1, y=1): x jitter +4 is +1 cell at amp 1
-    (out,) = _run(tmp_path, [{"n": n, "src": _ramp(n), "jitter": jitter, "amp": 1.0, "lift": 0.0}])
+    (out,) = _run(tmp_path, [{"n": n, "src": _ramp(n), "tSec": 0.0,
+                              "rippleAmp": 0.0, "waveAmp": 1.0, "lift": 0.0, "wave": [1.0] * 16}])
     red = out[0::4]
-    assert red[5] == 10 * 6    # takes the red of cell 6 = (x=2, y=1)
-    assert all(red[i] == 10 * i for i in range(n * n) if i != 5)
+    assert red[0] == 10 * 1
+    assert red[1] == 10 * 2
+    assert red[2] == 10 * 3
+    assert red[3] == 10 * 3  # clamped inside image
 
 
 @needs_node
-def test_a_lift_moves_the_channels_towards_white(tmp_path):
-    n = 2
-    src = [100, 50, 0, 255] * (n * n)
-    (out,) = _run(tmp_path, [{"n": n, "src": src, "jitter": [0.0] * (n * n * 2), "amp": 0.0, "lift": 0.2}])
-    assert out[:4] == [131, 91, 51, 255]   # 100 + 155*0.2, 50 + 205*0.2, 0 + 255*0.2
+def test_coherent_wave_stays_inside_bounds_and_valid_rgba(tmp_path):
+    n = 6
+    (out,) = _run(tmp_path, [{"n": n, "src": _ramp(n), "tSec": 1.2,
+                              "rippleAmp": 4.0, "waveAmp": 3.0, "lift": 0.25, "wave": [0.9, -0.9] * 8}])
+    assert len(out) == n * n * 4
+    assert all(0 <= v <= 255 for v in out)
+    assert all(out[i] == 255 for i in range(3, len(out), 4))
 
 
 @needs_node
-def test_moves_stay_inside_the_image(tmp_path):
-    n = 4
-    jitter = [0.0] * (n * n * 2)
-    jitter[(n - 1) * 2] = 4.0  # the top-right cell pushed right, past the edge
-    (out,) = _run(tmp_path, [{"n": n, "src": _ramp(n), "jitter": jitter, "amp": 1.0, "lift": 0.0}])
-    assert out[((n - 1)) * 4] == 10 * (n - 1)
+def test_mood_and_embedded_scripts_parse_cleanly(tmp_path):
+    for label, html in [("mood", stage_view.render_mood_html()), ("embedded", dashboard_api.embedded_mood())]:
+        m = re.search(r"<script>([\s\S]*?)</script>", html)
+        assert m is not None, f"{label} missing <script>"
+        js_file = tmp_path / f"{label}.js"
+        js_file.write_text(m.group(1))
+        run = subprocess.run([NODE, "--check", str(js_file)], capture_output=True, text=True, timeout=30)
+        assert run.returncode == 0, f"{label} JS error: {run.stderr}"
 
 
-def test_the_stage_shows_only_the_playing_songs_cover_and_never_reshuffles():
+def test_the_stage_shows_only_the_playing_songs_cover_and_wires_live_audio():
     html = stage_view.render_mood_html()
-    assert "/api/mood-cover-image?library=0&art_url=" in html   # the playing song's cover, never a library cover
+    assert "/api/mood-cover-image?library=0&art_url=" in html
     assert "loadCoverImage(artUrl)" in html and "loadCoverImage(currentArtUrl)" in html
+    assert "/ws/audio-analyser" in html
+    for mode in ("mix", "rings", "ascii", "kaleido", "mosaic"):
+        assert f'data-mode="{mode}"' in html
     for gone in ("updateMosaicBuffer", "reseedPixelRandomizer", "pixelPermutation", "window.lastBeat",
-                 "PIXELS_CHORD", "chordFix"):
+                 "PIXELS_CHORD", "chordFix", "pixelsJitter"):
         assert gone not in html, gone
-
-
-def test_mix_and_pixels_both_move_with_the_beat_and_mix_keeps_the_rings():
-    html = stage_view.render_mood_html()
-    assert "function updatePixelsBeat(" in html
-    assert "if (visualMode === 'mosaic' || visualMode === 'mix') {\n        updatePixelsBeat(beatPulse, soundPower);" in html
-    assert "renderGenerativeRingsFrame(moodCanvasCtx" in html
 
 
 def test_a_new_scene_comes_with_each_song_not_each_beat():
@@ -116,7 +114,6 @@ def test_the_room_mic_starts_off_and_the_visuals_never_read_it():
     html = stage_view.render_mood_html()
     assert "let micActive = false;" in html
     assert "ENABLE ROOM MIC [R]" in html
-    # Only the button and the R key switch the mic on; no load or click handler does.
     assert html.count("toggleMic();") == 2
     for gone in ("roomVibeLevel * 0.25", "micPeakImpulse", "roomVibeLevel * 0.35", "roomVibeLevel * 1.6"):
         assert gone not in html, gone

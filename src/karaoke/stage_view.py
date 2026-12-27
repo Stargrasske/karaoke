@@ -1348,21 +1348,30 @@ def render_dancers_html() -> str:
 
 
 # The PIXELS pure math, in the stage's script. tests/test_stage_pixels.py runs it in Node.
-_PIXELS_MATH_JS = r"""const BEAT_MOTION_CELLS = 3.0;   // the largest move on a full beat, in cells of the 64 grid
-const BEAT_LIFT = 0.2;          // the brightest a cell gets on a beat: a lift towards white
+_PIXELS_MATH_JS = r"""const BEAT_MOTION_CELLS = 3.0;   // max radial/wave displacement in grid cells
+const BEAT_LIFT = 0.22;         // max brightness lift on onset/beat
 
-// Each output cell takes its colour from a neighbour moved by jitter * amp. The jitter runs -4..4, so /4 is -1..1.
-// src and out are n*n RGBA; jitter has an x and a y value per cell. Writes into out.
-function beatPixelCells(src, jitter, n, amp, lift, out) {
+// Coherent audio-reactive pixel displacement: radial ripple from center + horizontal
+// oscilloscope scanline wave. Zero random per-pixel speckle. Writes into out (n*n*4 RGBA).
+function coherentPixelWave(src, n, tSec, rippleAmp, waveAmp, lift, waveArr, out) {
+  const half = n * 0.5;
+  const wLen = waveArr ? waveArr.length : 0;
   for (let y = 0; y < n; y++) {
+    const dy = y - half;
+    const wShift = wLen > 0 ? waveArr[Math.min(wLen - 1, Math.floor((y / n) * wLen))] * waveAmp : 0;
     for (let x = 0; x < n; x++) {
-      const i = y * n + x;
-      const sx = Math.min(n - 1, Math.max(0, Math.round(x + (jitter[i * 2] / 4) * amp)));
-      const sy = Math.min(n - 1, Math.max(0, Math.round(y + (jitter[i * 2 + 1] / 4) * amp)));
-      const s = (sy * n + sx) * 4, d = i * 4;
-      out[d] = src[s] + (255 - src[s]) * lift;
-      out[d + 1] = src[s + 1] + (255 - src[s + 1]) * lift;
-      out[d + 2] = src[s + 2] + (255 - src[s + 2]) * lift;
+      const dx = x - half;
+      const dist = Math.hypot(dx, dy);
+      const normD = dist / Math.max(1, half);
+      const ringPulse = Math.sin(normD * 10.0 - tSec * 4.2);
+      const radialShift = dist > 0.5 ? (ringPulse * rippleAmp * (1.0 - Math.min(1.0, normD * 0.65))) : 0;
+      const sx = Math.min(n - 1, Math.max(0, Math.round(x + (dist > 0.5 ? (dx / dist) * radialShift : 0) + wShift)));
+      const sy = Math.min(n - 1, Math.max(0, Math.round(y + (dist > 0.5 ? (dy / dist) * radialShift : 0))));
+      const s = (sy * n + sx) * 4, d = (y * n + x) * 4;
+      const cellLift = Math.max(0, ringPulse) * lift;
+      out[d] = Math.min(255, src[s] + (255 - src[s]) * cellLift);
+      out[d + 1] = Math.min(255, src[s + 1] + (255 - src[s + 1]) * cellLift);
+      out[d + 2] = Math.min(255, src[s + 2] + (255 - src[s + 2]) * cellLift);
       out[d + 3] = 255;
     }
   }
@@ -1676,9 +1685,11 @@ def render_mood_html() -> str:
     <div id="canvas-wrap">
       <canvas id="mood-canvas" width="1280" height="720"></canvas>
       <div id="canvas-mode-switch" role="group" aria-label="Visualizer mode">
-        <button type="button" class="cmode-pill" data-mode="mix" onclick="setVisualMode('mix')" title="Blend pixel mosaic + generative rings [M]">MIX</button>
-        <button type="button" class="cmode-pill" data-mode="rings" onclick="setVisualMode('rings')" title="Generative mood rings &amp; chord wave [M]">RINGS</button>
-        <button type="button" class="cmode-pill" data-mode="mosaic" onclick="setVisualMode('mosaic')" title="The mood image, moved by the beat, with the playing song's cover over it [M]">PIXELS</button>
+        <button type="button" class="cmode-pill" data-mode="mix" onclick="setVisualMode('mix')" title="FFT rings, live soundwave, coherent cover core &amp; dot terrain [M]">MIX</button>
+        <button type="button" class="cmode-pill" data-mode="rings" onclick="setVisualMode('rings')" title="FFT rings, live soundwave, 3D triad &amp; starburst [M]">RINGS</button>
+        <button type="button" class="cmode-pill" data-mode="ascii" onclick="setVisualMode('ascii')" title="Live audio-reactive colored ASCII / Braille matrix [M]">ASCII</button>
+        <button type="button" class="cmode-pill" data-mode="kaleido" onclick="setVisualMode('kaleido')" title="Psychedelic mandala, particle tendrils &amp; 3D dot-wave terrain [M]">KALEIDO</button>
+        <button type="button" class="cmode-pill" data-mode="mosaic" onclick="setVisualMode('mosaic')" title="Clean coherent pixel wave &amp; live FFT spectrum [M]">PIXELS</button>
       </div>
       <div id="chord-overlay" aria-live="off">
         <div id="chord-name"></div>
@@ -1849,23 +1860,122 @@ def render_mood_html() -> str:
     let currentLoadSeed = Date.now();
     let lastBeatCount = 0;
 
-    // Off-screen canvas buffers
-    const GRID_SIZE = 64;
+    // --- Live Desktop-Monitor Audio Analyser (WebSocket; room mic stays off) ---
+    const liveAudio = {
+      active: false,
+      silent: true,
+      rms: 0,
+      bass: 0,
+      mid: 0,
+      high: 0,
+      onset: 0,
+      centroid: 0,
+      bands: new Float32Array(32),
+      wave: new Float32Array(64),
+      lastAt: 0
+    };
+    const smoothBands = new Float32Array(32);
+    const smoothWave = new Float32Array(64);
+    let starburstFlash = 0.0;
+
+    (function connectLiveAudioWS() {
+      let retryTimer = null;
+      function openWS() {
+        if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; }
+        const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        let ws;
+        try {
+          ws = new WebSocket(`${proto}//${window.location.host}/ws/audio-analyser`);
+        } catch (e) {
+          retryTimer = setTimeout(openWS, 2500);
+          return;
+        }
+        ws.onmessage = (ev) => {
+          try {
+            const f = JSON.parse(ev.data);
+            liveAudio.active = Boolean(f.active);
+            liveAudio.silent = Boolean(f.silent);
+            liveAudio.rms = Number(f.rms || 0);
+            liveAudio.bass = Number(f.bass || 0);
+            liveAudio.mid = Number(f.mid || 0);
+            liveAudio.high = Number(f.high || 0);
+            liveAudio.onset = Number(f.onset || 0);
+            liveAudio.centroid = Number(f.centroid || 0);
+            if (Array.isArray(f.bands)) {
+              for (let i = 0; i < 32 && i < f.bands.length; i++) liveAudio.bands[i] = f.bands[i];
+            }
+            if (Array.isArray(f.wave)) {
+              for (let i = 0; i < 64 && i < f.wave.length; i++) liveAudio.wave[i] = f.wave[i];
+            }
+            liveAudio.lastAt = performance.now();
+          } catch (err) {}
+        };
+        ws.onclose = () => {
+          liveAudio.active = false;
+          retryTimer = setTimeout(openWS, 2000);
+        };
+        ws.onerror = () => { try { ws.close(); } catch (e) {} };
+      }
+      openWS();
+    })();
+
+    function hasFreshMonitorAudio() {
+      return liveAudio.active && !liveAudio.silent && (performance.now() - liveAudio.lastAt < 1200);
+    }
+
+    function updateAudioSignals(tSec, beatPulse, soundLevel) {
+      if (hasFreshMonitorAudio()) {
+        for (let i = 0; i < 32; i++) smoothBands[i] = smoothBands[i] * 0.45 + liveAudio.bands[i] * 0.55;
+        for (let i = 0; i < 64; i++) smoothWave[i] = smoothWave[i] * 0.35 + liveAudio.wave[i] * 0.65;
+        if (liveAudio.onset > 0.42) {
+          starburstFlash = Math.max(starburstFlash, Math.min(1.0, liveAudio.onset * 1.25));
+        }
+        starburstFlash *= 0.88;
+        return {
+          fresh: true,
+          bass: liveAudio.bass,
+          mid: liveAudio.mid,
+          high: liveAudio.high,
+          rms: liveAudio.rms,
+          onset: liveAudio.onset
+        };
+      }
+      // Smooth synthetic fallback when speaker monitor is silent/paused
+      const bass = Math.min(1, soundLevel * 0.45 + beatPulse * 0.42);
+      const mid = Math.min(1, soundLevel * 0.40 + 0.16 * (0.5 + 0.5 * Math.sin(tSec * 2.2)));
+      const high = Math.min(1, soundLevel * 0.30 + 0.14 * (0.5 + 0.5 * Math.cos(tSec * 3.7)));
+      const rms = Math.min(1, soundLevel * 0.45 + beatPulse * 0.35);
+      for (let i = 0; i < 32; i++) {
+        const s = Math.exp(-Math.pow((i - 5) / 9, 2)) * bass + Math.exp(-Math.pow((i - 18) / 8, 2)) * mid + (i > 22 ? high * 0.6 : 0);
+        smoothBands[i] = smoothBands[i] * 0.72 + Math.min(1, s * (0.8 + 0.2 * Math.sin(tSec * 3 + i * 0.45))) * 0.28;
+      }
+      for (let i = 0; i < 64; i++) {
+        const x = (i / 64) * Math.PI * 2;
+        const v = (0.38 * Math.sin(x * 2 + tSec * 5) + 0.2 * Math.sin(x * 5 - tSec * 8)) * (0.25 + rms);
+        smoothWave[i] = smoothWave[i] * 0.65 + v * 0.35;
+      }
+      starburstFlash *= 0.88;
+      return { fresh: false, bass, mid, high, rms, onset: beatPulse > 0.85 ? 0.45 : 0.0 };
+    }
+
+    // Off-screen canvas buffers (96x96 for clean cover/pixel sampling)
+    const GRID_SIZE = 96;
     const feelingBuffer = document.createElement('canvas');
     feelingBuffer.width = GRID_SIZE; feelingBuffer.height = GRID_SIZE;
-    const feelingCtx = feelingBuffer.getContext('2d');
+    const feelingCtx = feelingBuffer.getContext('2d', { willReadFrequently: true });
+    let feelingData = null;
     // The current song's album cover, square-cropped onto the grid. Never a random library cover.
     const coverBuffer = document.createElement('canvas');
     coverBuffer.width = GRID_SIZE; coverBuffer.height = GRID_SIZE;
     const coverCtx = coverBuffer.getContext('2d', { willReadFrequently: true });
+    let coverData = null;
     let coverLoaded = false;
     let coverToken = 0;
     let feelingLoaded = false;
 
-
-    // --- Visual Mode Switch (MIX: Pixels+Rings, RINGS: Generative, MOSAIC: Classic 64x64 Pixels) ---
+    // --- Visual Mode Switch ---
     const IS_EMBEDDED = window.location.pathname.includes('embedded');
-    const VALID_MODES = ['mix', 'rings', 'mosaic'];
+    const VALID_MODES = ['mix', 'rings', 'ascii', 'kaleido', 'mosaic'];
     const urlMode = new URLSearchParams(window.location.search).get('mode');
     let savedMode = null;
     try { savedMode = localStorage.getItem('karaoke_mood_visual_mode'); } catch (e) {}
@@ -1874,31 +1984,21 @@ def render_mood_html() -> str:
       : (VALID_MODES.includes(savedMode) ? savedMode : 'mix');
     const modeLabel = document.getElementById('mode-label');
 
-    // Offscreen 64x64 mosaic buffer so MIX mode can composite crisp pixel art with rings
+    // Offscreen pixel-wave buffer for MIX inner circle and PIXELS mode
     const mosaicBuffer = document.createElement('canvas');
-    mosaicBuffer.width = 64;
-    mosaicBuffer.height = 64;
+    mosaicBuffer.width = GRID_SIZE;
+    mosaicBuffer.height = GRID_SIZE;
     const mosaicCtx = mosaicBuffer.getContext('2d');
 
     /*__PIXELS_MATH__*/
 
-    // PIXELS: the mood image on the 64-cell grid, its cells moved and lifted by the beat, with the playing song's cover blended over it.
-    // The displacement pattern is seeded once, separately from MIX's, so only its size follows the music.
-    const pixelsJitter = (function () {
-      let s = 1337;
-      const a = new Float32Array(GRID_SIZE * GRID_SIZE * 2);
-      for (let i = 0; i < a.length; i++) {
-        s = (s * 16807) % 2147483647;
-        a[i] = (((s - 1) / 2147483646) - 0.5) * 8.0;
-      }
-      return a;
-    })();
     const pixelsOut = mosaicCtx.createImageData(GRID_SIZE, GRID_SIZE);
-    const blendBuf = new Uint8ClampedArray(GRID_SIZE * GRID_SIZE * 4);
+
     // The playing song's cover, square-cropped to the grid. A missing cover leaves the mood picture alone.
     function loadCoverImage(artUrl) {
       const token = ++coverToken;
       coverLoaded = false;
+      coverData = null;
       if (!artUrl) return;
       const img = new Image();
       img.onload = () => {
@@ -1908,47 +2008,31 @@ def render_mood_html() -> str:
         coverCtx.clearRect(0, 0, GRID_SIZE, GRID_SIZE);
         coverCtx.drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side,
                            0, 0, GRID_SIZE, GRID_SIZE);
+        coverData = coverCtx.getImageData(0, 0, GRID_SIZE, GRID_SIZE).data;
         coverLoaded = true;
       };
-      img.onerror = () => { if (token === coverToken) coverLoaded = false; };
+      img.onerror = () => { if (token === coverToken) { coverLoaded = false; coverData = null; } };
       img.src = '/api/mood-cover-image?library=0&art_url=' + encodeURIComponent(artUrl);
     }
 
-    function updatePixelsBeat(beatPulse, soundPower) {
-      if (!feelingLoaded && !coverLoaded) {
+    // Coherent pixel wave: cover alone when present (mood scene only as fallback), no random speckle
+    function updatePixelsBeat(beatPulse, soundPower, tSec, sig) {
+      const src = coverLoaded ? coverData : (feelingLoaded ? feelingData : null);
+      if (!src) {
         mosaicCtx.clearRect(0, 0, GRID_SIZE, GRID_SIZE);
         return;
       }
-      const f = feelingLoaded ? feelingCtx.getImageData(0, 0, GRID_SIZE, GRID_SIZE).data : null;
-      const c = coverLoaded ? coverCtx.getImageData(0, 0, GRID_SIZE, GRID_SIZE).data : null;
-      let src = f || c;
-      if (f && c) {
-        // The cover over the mood picture: its share starts at 45% and reaches all of it as the sound rises
-        const a = Math.min(1.0, 0.45 + soundPower * 0.55);
-        for (let i = 0; i < f.length; i += 4) {
-          blendBuf[i] = c[i] * a + f[i] * (1 - a);
-          blendBuf[i + 1] = c[i + 1] * a + f[i + 1] * (1 - a);
-          blendBuf[i + 2] = c[i + 2] * a + f[i + 2] * (1 - a);
-          blendBuf[i + 3] = 255;
-        }
-        src = blendBuf;
-      }
-      const amp = BEAT_MOTION_CELLS * Math.min(1, 0.35 * beatPulse + 0.65 * soundPower);
-      beatPixelCells(src, pixelsJitter, GRID_SIZE, amp, BEAT_LIFT * beatPulse, pixelsOut.data);
+      const bass = sig ? sig.bass : soundPower;
+      const mid = sig ? sig.mid : soundPower * 0.7;
+      const onset = sig ? sig.onset : beatPulse;
+      const rippleAmp = 0.8 + bass * BEAT_MOTION_CELLS * 1.4 + starburstFlash * 2.4;
+      const waveAmp = 0.5 + mid * 2.8;
+      coherentPixelWave(src, GRID_SIZE, tSec || 0, rippleAmp, waveAmp, BEAT_LIFT * Math.max(onset, beatPulse * 0.5), smoothWave, pixelsOut.data);
       mosaicCtx.putImageData(pixelsOut, 0, 0);
     }
 
     function syncCanvasGeometry() {
       if (!moodCanvas) return;
-      if (visualMode === 'mosaic') {
-        if (moodCanvas.width !== 64 || moodCanvas.height !== 64) {
-          moodCanvas.width = 64;
-          moodCanvas.height = 64;
-        }
-        moodCanvas.style.imageRendering = 'pixelated';
-        moodCanvas.classList.add('mode-mosaic');
-        return;
-      }
       moodCanvas.style.imageRendering = 'auto';
       moodCanvas.classList.remove('mode-mosaic');
       // Match internal buffer aspect ratio to the displayed CSS box so circles are never squashed
@@ -1967,7 +2051,13 @@ def render_mood_html() -> str:
     }
 
     function applyVisualModeUI() {
-      const labels = { mix: 'MODE: MIX [M]', rings: 'MODE: RINGS [M]', mosaic: 'MODE: PIXELS [M]' };
+      const labels = {
+        mix: 'MODE: MIX [M]',
+        rings: 'MODE: RINGS [M]',
+        ascii: 'MODE: ASCII [M]',
+        kaleido: 'MODE: KALEIDO [M]',
+        mosaic: 'MODE: PIXELS [M]'
+      };
       if (modeLabel) {
         modeLabel.textContent = labels[visualMode] || 'MODE: MIX [M]';
       }
@@ -2329,15 +2419,15 @@ def render_mood_html() -> str:
       ctx.fillStyle = bgGrad;
       ctx.fillRect(0, 0, W, H);
 
-      // 1b) In MIX mode, composite the 64x64 sound-reactive pixel mosaic inside the ring field
-      if (visualMode === 'mix' && feelingLoaded) {
+      // 1b) In MIX mode, composite the coherent cover/mood pixel wave softly inside the ring circle
+      if (visualMode === 'mix' && (coverLoaded || feelingLoaded)) {
         ctx.save();
-        const mosRadius = minDim * (isEmbedded ? 0.47 : 0.43);
+        const mosRadius = minDim * (isEmbedded ? 0.44 : 0.40);
         ctx.beginPath();
         ctx.arc(cx, cy, mosRadius, 0, Math.PI * 2);
         ctx.clip();
-        ctx.imageSmoothingEnabled = false;
-        ctx.globalAlpha = Math.min(0.76, 0.46 + soundPower * 0.28);
+        ctx.imageSmoothingEnabled = true;
+        ctx.globalAlpha = Math.min(0.62, 0.34 + soundPower * 0.24);
         const mosSize = mosRadius * 2.0;
         ctx.drawImage(mosaicBuffer, cx - mosRadius, cy - mosRadius, mosSize, mosSize);
         // Soft radial vignette at the mosaic perimeter so pixel tiles blend into the dark field
@@ -2427,31 +2517,48 @@ def render_mood_html() -> str:
           osc = 0.78 + 0.12 * Math.sin(arg * 0.7 + i * 0.9);
         }
 
-        const r = Math.max(4, baseR * osc * (1.0 + beatPulse * 0.04));
+        const rBase = Math.max(4, baseR * osc * (1.0 + beatPulse * 0.04 + (liveAudio.bass || 0) * 0.06));
         const bw = Math.max(3.0, (10.0 + (i % 3) * 3.5) * scaleFactor);
-        // Balanced opacity across all rings so outer rings remain crisp and well-defined
         const ringAlpha = Math.max(0.48, 0.42 + 0.52 * ((RING_CNT - i) / RING_CNT));
         const flareW = 0.50 * Math.max(0.55, 0.45 + 0.55 * surge) * (0.5 + 0.5 * Math.cos(i * 2.3 + phaseR * 2.6));
+        const fftAmt = (i >= 2 && i <= 7) ? (minDim * 0.042 * (0.35 + 0.65 * (i / RING_CNT))) : 0;
+
+        const traceRing = () => {
+          ctx.beginPath();
+          if (fftAmt > 0) {
+            const segs = 80;
+            for (let k = 0; k <= segs; k++) {
+              const ang = (k / segs) * Math.PI * 2;
+              const sym = Math.abs(((k % segs) / segs) * 2 - 1);
+              const bIdx = Math.min(31, Math.floor(sym * 31));
+              const rr = rBase + smoothBands[bIdx] * fftAmt;
+              const rx = cx + Math.cos(ang) * rr;
+              const ry = cy + Math.sin(ang) * rr;
+              if (k === 0) ctx.moveTo(rx, ry);
+              else ctx.lineTo(rx, ry);
+            }
+            ctx.closePath();
+          } else {
+            ctx.arc(cx, cy, rBase, 0, Math.PI * 2);
+          }
+        };
 
         // Wide warm beat-flare halo
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        traceRing();
         ctx.strokeStyle = rgbaStr(colFlare, Math.min(0.55, flareW * (0.35 + 0.25 * energy)));
-        ctx.lineWidth = bw * 3.6;
+        ctx.lineWidth = bw * 3.2;
         ctx.stroke();
 
         // Main key/song-coloured ring band with sharp luminous contrast
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        traceRing();
         ctx.strokeStyle = rgbaStr(colRing, ringAlpha);
-        ctx.lineWidth = bw * 1.8;
+        ctx.lineWidth = bw * 1.65;
         ctx.stroke();
 
         // Crisp inner pulse highlight with sharp pop
-        ctx.beginPath();
-        ctx.arc(cx, cy, r, 0, Math.PI * 2);
+        traceRing();
         ctx.strokeStyle = rgbaStr(colPulse, Math.min(0.85, ringAlpha * 0.9));
-        ctx.lineWidth = Math.max(1.8, bw * 0.75);
+        ctx.lineWidth = Math.max(1.8, bw * 0.72);
         ctx.stroke();
       }
 
@@ -2604,10 +2711,20 @@ def render_mood_html() -> str:
             finalOsc = prevOsc * (1.0 - blendFactor) + currOsc * blendFactor;
           }
 
+          // Blend real live desktop-monitor oscilloscope waveform (72%) with chord harmonics (28%)
+          const u = x / Math.max(1, W);
+          const wPos = u * 63;
+          const wi0 = Math.floor(wPos), wi1 = Math.min(63, wi0 + 1);
+          const wFrac = wPos - wi0;
+          const realSample = smoothWave[wi0] * (1 - wFrac) + smoothWave[wi1] * wFrac;
+          const hybridOsc = hasFreshMonitorAudio()
+            ? (realSample * 1.45 + finalOsc * 0.28)
+            : (realSample * 0.55 + finalOsc * 0.65);
+
           // Envelope centered at the middle playhead cx
           const dPlay = (x - cx) / (W * 0.42);
           const env = 0.42 + 0.58 * Math.exp(-(dPlay * dPlay));
-          const y = cy + amp * finalOsc * env;
+          const y = cy + amp * hybridOsc * env;
           if (x === 0) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         }
@@ -2734,6 +2851,11 @@ def render_mood_html() -> str:
         ctx.restore();
       }
 
+      // 6e) Diffraction starburst on strong audio onset or chord change + bottom dot-wave terrain
+      const burstLevel = Math.max(starburstFlash, chordFlashIntensity * 0.9);
+      drawDiffractionStarburst(ctx, cx, cy, minDim, posS, burstLevel, smoothHue);
+      drawDotWaveTerrain(ctx, W, H, posS, smoothHue, soundPower, isEmbedded ? 4 : 6, isEmbedded ? 0.88 : 0.85);
+
       // 7) Soft lower vignette + in-canvas title card on full /mood page
       if (!isEmbedded) {
         const vigGrad = ctx.createLinearGradient(0, H * 0.56, 0, H);
@@ -2830,16 +2952,259 @@ def render_mood_html() -> str:
       }
     }
 
-    // Stable random seed & pseudo-random permutation table for album cover pixels
-    // Load feeling image (background)
+    // --- Shared reference-inspired layers (dot-wave terrain, diffraction starburst) & extra modes ---
+    function drawDotWaveTerrain(ctx, W, H, tSec, hue, power, strandCount, baseHFrac) {
+      const baseY = H * baseHFrac;
+      const cols = Math.min(96, Math.max(48, Math.floor(W / 12)));
+      const stepX = W / (cols - 1);
+      ctx.save();
+      for (let s = 0; s < strandCount; s++) {
+        const depth = s / Math.max(1, strandCount - 1);
+        const yOffset = (depth - 0.5) * H * 0.095;
+        const amp = H * (0.04 + 0.068 * depth) * (0.45 + power * 0.95);
+        const col = hsvToRgb((hue + 0.14 * depth + 0.06 * Math.sin(tSec * 0.4 + s)) % 1, 0.75, 0.96);
+        const ptsY = new Float32Array(cols);
+        ctx.beginPath();
+        for (let i = 0; i < cols; i++) {
+          const u = i / (cols - 1);
+          const wIdx = Math.min(63, Math.floor(u * 63));
+          const bIdx = Math.min(31, Math.floor(Math.abs(u - 0.5) * 2 * 31));
+          const waveVal = smoothWave[(wIdx + s * 3) % 64];
+          const bandVal = smoothBands[bIdx];
+          const swell = Math.sin(u * Math.PI * (3 + s * 0.6) - tSec * (1.8 + depth * 1.4) + s) * 0.28;
+          const env = 0.35 + 0.65 * Math.sin(u * Math.PI);
+          const y = baseY + yOffset - (bandVal * amp * 0.72) + (waveVal * amp * 0.72 + swell * amp * 0.4) * env;
+          ptsY[i] = y;
+          if (i === 0) ctx.moveTo(i * stepX, y);
+          else ctx.lineTo(i * stepX, y);
+        }
+        ctx.strokeStyle = rgbaStr(col, 0.16 + 0.20 * depth);
+        ctx.lineWidth = 1.0 + depth * 1.1;
+        ctx.stroke();
+
+        const dotR = 1.3 + depth * 1.6;
+        for (let i = 0; i < cols; i++) {
+          ctx.fillStyle = (i % 5 === 0) ? rgbaStr([255, 250, 238], 0.75 * depth + 0.2) : rgbaStr(col, 0.38 + 0.54 * depth);
+          ctx.beginPath();
+          ctx.arc(i * stepX, ptsY[i], dotR, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+      ctx.restore();
+    }
+
+    function drawDiffractionStarburst(ctx, cx, cy, minDim, tSec, intensity, hue) {
+      if (intensity < 0.05) return;
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const maxLen = minDim * (0.18 + 0.32 * intensity);
+      const colOuter = hsvToRgb((hue + 0.52) % 1, 0.78, 1.0);
+      const spikes = 10;
+      for (let i = 0; i < spikes; i++) {
+        const isPrimary = (i % 2 === 0);
+        const angle = (i / spikes) * Math.PI * 2 + (isPrimary ? 0.12 : 0.27) + Math.sin(tSec * 0.9) * 0.05;
+        const len = maxLen * (isPrimary ? 1.0 : 0.55) * (0.85 + 0.28 * Math.sin(i * 2.1 + tSec * 4));
+        const x2 = cx + Math.cos(angle) * len;
+        const y2 = cy + Math.sin(angle) * len;
+        const g = ctx.createLinearGradient(cx, cy, x2, y2);
+        g.addColorStop(0.0, `rgba(255,255,255,${(0.95 * intensity).toFixed(3)})`);
+        g.addColorStop(0.30, rgbaStr(colOuter, 0.55 * intensity));
+        g.addColorStop(1.0, 'rgba(255,255,255,0)');
+        ctx.strokeStyle = g;
+        ctx.lineWidth = (isPrimary ? 3.0 : 1.5) * intensity;
+        ctx.beginPath();
+        ctx.moveTo(cx, cy);
+        ctx.lineTo(x2, y2);
+        ctx.stroke();
+      }
+      const coreR = minDim * (0.04 + 0.055 * intensity);
+      const cg = ctx.createRadialGradient(cx, cy, 0, cx, cy, coreR);
+      cg.addColorStop(0.0, `rgba(255,255,255,${Math.min(1, intensity * 1.1).toFixed(3)})`);
+      cg.addColorStop(0.38, rgbaStr(colOuter, 0.55 * intensity));
+      cg.addColorStop(1.0, 'rgba(255,255,255,0)');
+      ctx.fillStyle = cg;
+      ctx.beginPath();
+      ctx.arc(cx, cy, coreR, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    const ASCII_RAMPS = {
+      classic: ' .:-=+*#%@',
+      blocks: ' ░▒▓█',
+      braille: ' ⠀⠁⠃⠇⠏⠟⠿⡿⣿'
+    };
+    const MOOD_ASCII_RAMP = {
+      energetic: 'blocks', angry: 'blocks', aggressive: 'blocks', defiant: 'blocks', intense: 'blocks', frustrated: 'blocks',
+      dreamy: 'braille', calm: 'braille', tender: 'braille', sad: 'braille', melancholic: 'braille', wistful: 'braille', blue: 'braille', longing: 'braille'
+    };
+
+    function renderAsciiMode(ctx, W, H, tSec, sig) {
+      ctx.fillStyle = '#05070c';
+      ctx.fillRect(0, 0, W, H);
+      const ramp = ASCII_RAMPS[MOOD_ASCII_RAMP[currentFeeling] || 'classic'];
+      const rLen = ramp.length;
+      const cellW = W < 800 ? 12 : 14;
+      const cellH = W < 800 ? 15 : 18;
+      const cols = Math.floor(W / cellW);
+      const rows = Math.floor(H / cellH);
+      const offX = Math.floor((W - cols * cellW) * 0.5);
+      const offY = Math.floor((H - rows * cellH) * 0.5);
+      ctx.font = `700 ${cellH - 2}px 'JetBrains Mono', monospace`;
+      ctx.textBaseline = 'top';
+
+      const srcData = coverLoaded ? coverData : (feelingLoaded ? feelingData : null);
+      const cx = cols * 0.5, cy = rows * 0.48;
+      const maxDist = Math.hypot(cx, cy);
+
+      for (let ry = 0; ry < rows; ry++) {
+        const ny = ry / Math.max(1, rows - 1);
+        const rowShift = Math.round(smoothWave[Math.min(63, Math.floor(ny * 63))] * (1.2 + sig.bass * 3.4));
+        for (let rx = 0; rx < cols; rx++) {
+          const dist = Math.hypot(rx - cx, (ry - cy) * 1.2) / maxDist;
+          const band = smoothBands[Math.min(31, Math.floor(dist * 31))];
+          const ripple = 0.5 + 0.5 * Math.sin(dist * 15.0 - tSec * (3.2 + sig.bass * 2.4));
+          let r, g, b, lum;
+          if (srcData) {
+            const sx = Math.min(GRID_SIZE - 1, Math.max(0, Math.floor(((rx + rowShift) / cols) * GRID_SIZE)));
+            const sy = Math.min(GRID_SIZE - 1, Math.max(0, Math.floor(ny * GRID_SIZE)));
+            const idx = (sy * GRID_SIZE + sx) * 4;
+            r = srcData[idx]; g = srcData[idx + 1]; b = srcData[idx + 2];
+            lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
+          } else {
+            const rgb = hsvToRgb((smoothHue + dist * 0.25 + ripple * 0.08) % 1, 0.78, 0.25 + 0.65 * band);
+            r = rgb[0]; g = rgb[1]; b = rgb[2];
+            lum = 0.2 + 0.65 * band + 0.18 * ripple;
+          }
+          const effLum = Math.min(1.0, Math.max(0.0, lum * 0.74 + band * 0.52 + ripple * 0.16 * sig.rms + starburstFlash * (1 - dist) * 0.4));
+          const ch = ramp[Math.min(rLen - 1, Math.floor(effLum * rLen))];
+          if (ch === ' ') continue;
+          const lift = 0.48 + 0.72 * Math.min(1, effLum + 0.2);
+          ctx.fillStyle = `rgb(${Math.min(255, Math.round(r * lift))},${Math.min(255, Math.round(g * lift))},${Math.min(255, Math.round(b * lift))})`;
+          ctx.fillText(ch, offX + rx * cellW, offY + ry * cellH);
+        }
+      }
+
+      // Live oscilloscope trace across lower band
+      ctx.save();
+      const wy = H * 0.84;
+      const wAmp = H * (0.04 + 0.085 * sig.rms);
+      const colW = hsvToRgb((smoothHue + 0.48) % 1, 0.85, 1.0);
+      ctx.beginPath();
+      for (let i = 0; i < 64; i++) {
+        const x = (i / 63) * W;
+        const y = wy + smoothWave[i] * wAmp;
+        if (i === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.strokeStyle = 'rgba(5, 7, 12, 0.82)';
+      ctx.lineWidth = 8;
+      ctx.stroke();
+      ctx.strokeStyle = rgbaStr(colW, 0.92);
+      ctx.lineWidth = 2.6;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    const kaleidoTendrils = Array.from({ length: 75 }, (_, i) => ({
+      x: 0.2 + Math.random() * 0.6,
+      y: 0.2 + Math.random() * 0.55,
+      vx: 0, vy: 0, phase: i * 0.37, trail: []
+    }));
+
+    function renderKaleidoMode(ctx, W, H, tSec, sig) {
+      const cx = W * 0.5, cy = H * 0.46;
+      const minDim = Math.min(W, H);
+      const maxR = Math.hypot(W, H) * 0.62;
+      ctx.fillStyle = '#07060d';
+      ctx.fillRect(0, 0, W, H);
+
+      const slices = 24, rings = 8;
+      const rot = tSec * (0.14 + sig.bass * 0.18);
+      const pal = [[20, 140, 225], [18, 195, 130], [190, 35, 155], [170, 32, 48], [95, 55, 210]];
+      for (let rIdx = rings - 1; rIdx >= 0; rIdx--) {
+        const bandVal = smoothBands[Math.min(31, rIdx * 3 + 2)];
+        const rOuter = maxR * ((rIdx + 1) / rings) * (0.94 + 0.10 * sig.bass + bandVal * 0.08);
+        const rInner = maxR * (rIdx / rings) * 0.90;
+        const twist = rot * (rIdx % 2 === 0 ? 1 : -1.15) + rIdx * 0.22;
+        for (let s = 0; s < slices; s++) {
+          const a0 = twist + (s / slices) * Math.PI * 2;
+          const a1 = a0 + (Math.PI * 2 / slices) * 0.72;
+          const col = pal[(s + rIdx + Math.floor(tSec * 0.5)) % pal.length];
+          const alpha = (0.12 + 0.20 * bandVal + 0.08 * sig.rms) * (0.45 + 0.55 * (rIdx / rings));
+          ctx.beginPath();
+          ctx.arc(cx, cy, rOuter, a0, a1);
+          ctx.arc(cx, cy, Math.max(4, rInner), a1, a0, true);
+          ctx.closePath();
+          ctx.fillStyle = rgbaStr(col, alpha);
+          ctx.fill();
+        }
+      }
+
+      // Electric gold/white particle tendrils
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const speed = 0.0022 + sig.mid * 0.0055 + sig.onset * 0.006;
+      for (const p of kaleidoTendrils) {
+        const ang = Math.sin(p.x * 5.2 + tSec * 0.7) * Math.cos(p.y * 5.2 - tSec * 0.5) * Math.PI * 2 + Math.sin(p.phase + tSec * 1.1) * 0.7;
+        p.vx = p.vx * 0.86 + Math.cos(ang) * speed + (0.5 - p.x) * 0.00028;
+        p.vy = p.vy * 0.86 + Math.sin(ang) * speed + (0.42 - p.y) * 0.00035;
+        p.x += p.vx; p.y += p.vy;
+        if (p.x < 0.05 || p.x > 0.95 || p.y < 0.05 || p.y > 0.78) {
+          p.x = 0.35 + Math.random() * 0.3; p.y = 0.25 + Math.random() * 0.35; p.trail.length = 0;
+        }
+        const px = p.x * W, py = p.y * H;
+        p.trail.push([px, py]);
+        if (p.trail.length > 9) p.trail.shift();
+        if (p.trail.length > 2) {
+          ctx.beginPath();
+          ctx.moveTo(p.trail[0][0], p.trail[0][1]);
+          for (let k = 1; k < p.trail.length; k++) ctx.lineTo(p.trail[k][0], p.trail[k][1]);
+          ctx.strokeStyle = (sig.high + sig.onset) > 0.6 ? 'rgba(255, 250, 220, 0.55)' : 'rgba(255, 215, 110, 0.38)';
+          ctx.lineWidth = 1.2 + sig.mid * 1.8;
+          ctx.stroke();
+        }
+        ctx.fillStyle = 'rgba(255, 252, 235, 0.85)';
+        ctx.fillRect(px - 1, py - 1, 2.2, 2.2);
+      }
+      ctx.restore();
+
+      drawDotWaveTerrain(ctx, W, H, tSec, smoothHue, Math.max(sig.rms, sig.bass), IS_EMBEDDED ? 5 : 8, 0.84);
+      drawDiffractionStarburst(ctx, cx, cy, minDim, tSec, Math.max(starburstFlash, sig.bass > 0.48 ? sig.bass : 0.16), smoothHue);
+    }
+
+    function renderCleanPixelsMode(ctx, W, H, sig) {
+      ctx.fillStyle = '#05070c';
+      ctx.fillRect(0, 0, W, H);
+      const box = Math.min(W, H) * (IS_EMBEDDED ? 0.96 : 0.88);
+      const bx = (W - box) * 0.5;
+      const by = (H - box) * 0.5;
+      ctx.save();
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(mosaicBuffer, bx, by, box, box);
+      ctx.restore();
+
+      // 32-band live FFT bars along the lower edge
+      const barW = box / 32;
+      const barBaseY = by + box;
+      for (let i = 0; i < 32; i++) {
+        const bh = Math.max(2, smoothBands[i] * box * 0.28);
+        const col = hsvToRgb((smoothHue + (i / 32) * 0.35) % 1, 0.86, 0.96);
+        ctx.fillStyle = rgbaStr(col, 0.82);
+        ctx.fillRect(bx + i * barW + 1.5, barBaseY - bh, Math.max(2, barW - 3), bh);
+      }
+    }
+
+    // Load feeling image (background fallback when no cover exists)
     function loadFeelingImage(mood) {
       const img = new Image();
       img.onload = () => {
         feelingCtx.clearRect(0, 0, GRID_SIZE, GRID_SIZE);
         feelingCtx.drawImage(img, 0, 0, GRID_SIZE, GRID_SIZE);
+        feelingData = feelingCtx.getImageData(0, 0, GRID_SIZE, GRID_SIZE).data;
         feelingLoaded = true;
       };
-      img.onerror = () => { feelingLoaded = false; };
+      img.onerror = () => { feelingLoaded = false; feelingData = null; };
       img.src = `/api/mood-feeling-image?mood=${encodeURIComponent(mood)}&t=${currentLoadSeed}`;
     }
 
@@ -3007,19 +3372,30 @@ def render_mood_html() -> str:
       const glowScale = 1.0 + soundPower * 0.25;
       ambientGlow.style.transform = `scale(${glowScale})`;
 
+      const tSec = now / 1000.0;
+      const sig = updateAudioSignals(tSec, beatPulse, soundLevel);
+      const effPower = sig.fresh ? Math.min(1.0, sig.rms * 0.75 + sig.bass * 0.45) : soundPower;
+
       if (visualMode === 'mosaic' || visualMode === 'mix') {
-        updatePixelsBeat(beatPulse, soundPower);
+        updatePixelsBeat(beatPulse, effPower, tSec, sig);
       }
 
       if (visualMode === 'rings' || visualMode === 'mix') {
-        renderGenerativeRingsFrame(moodCanvasCtx, moodCanvas.width, moodCanvas.height, currentPos, beatProgress, beatPulse, soundPower);
+        renderGenerativeRingsFrame(moodCanvasCtx, moodCanvas.width, moodCanvas.height, currentPos, beatProgress, beatPulse, effPower);
         return;
       }
 
-      if (feelingLoaded) {
-        moodCanvasCtx.clearRect(0, 0, moodCanvas.width, moodCanvas.height);
-        moodCanvasCtx.drawImage(mosaicBuffer, 0, 0);
+      if (visualMode === 'ascii') {
+        renderAsciiMode(moodCanvasCtx, moodCanvas.width, moodCanvas.height, tSec, sig);
+        return;
       }
+
+      if (visualMode === 'kaleido') {
+        renderKaleidoMode(moodCanvasCtx, moodCanvas.width, moodCanvas.height, tSec, sig);
+        return;
+      }
+
+      renderCleanPixelsMode(moodCanvasCtx, moodCanvas.width, moodCanvas.height, sig);
     }
 
     // Apply initial visual mode (sets canvas dimensions & active pill)
