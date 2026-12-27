@@ -122,6 +122,45 @@ def choose(scored: list[tuple[float, Path]], *,
     return (rng or random).choice(close)
 
 
+def warm_thumbnails(directory: Optional[Path] = None, *, pause: float = 0.0) -> int:
+    """Decode the scoring grid of every cached cover once, so a request does not have to.
+
+    Covers are decoded with ffmpeg: about a tenth of a second each on an idle box, much more
+    under load. Left cold, a mood request scored 8 random covers and decoded whichever were
+    not cached yet, which took seconds and held up the stage's other endpoints. This runs
+    once at startup; covers added later are still decoded on first use.
+    """
+    import time
+
+    decoded = 0
+    for path in art_pool(directory):
+        if _thumbnail(path) is not None:
+            decoded += 1
+        if pause:
+            time.sleep(pause)
+    return decoded
+
+
+def start_warming_thumbnails() -> threading.Thread:
+    """Warm the thumbnail cache on a low-priority background thread."""
+
+    def _run() -> None:
+        import os
+
+        try:
+            os.nice(10)  # on Linux this applies to this thread: the stage and playback go first
+        except OSError:
+            pass
+        try:
+            log.info("mood art: %d cover thumbnails warm", warm_thumbnails(pause=0.02))
+        except Exception:
+            log.warning("mood art: thumbnail warm-up failed", exc_info=True)
+
+    thread = threading.Thread(target=_run, name="mood-thumb-warm", daemon=True)
+    thread.start()
+    return thread
+
+
 def image_for(mood: str, analysis, cols: int, rows: int, *,
               pool: Optional[list[Path]] = None,
               rng: Optional[random.Random] = None) -> tuple[Pixels, str]:

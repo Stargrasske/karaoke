@@ -49,6 +49,12 @@ async def lifespan(app: FastAPI):
         recorder.reconcile_stale()
     except Exception:
         log.debug("reconciling stale recordings on ctrl_api startup failed", exc_info=True)
+    try:
+        from . import moodframe
+
+        moodframe.start_warming_thumbnails()
+    except Exception:
+        log.debug("mood art warm-up did not start", exc_info=True)
     yield
 
 
