@@ -15,8 +15,8 @@ plugins used to do:
    Quartz callouts (``> [!type]``).
 3. **Snippets** — inlines ``--8<-- "file"`` includes.
 
-Assets (svg, png, mermaid, dot) are copied verbatim; Mermaid fences render
-natively in Quartz.
+Assets (svg, png, mermaid, dot) are copied verbatim, except LOCAL_ONLY (gitignored
+third-party stills); Mermaid fences render natively in Quartz.
 
 Usage:
     python scripts/build_docs.py              # port docs/ -> $WIKI_WEB/content
@@ -42,6 +42,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 SRC_DOCS = REPO_ROOT / "docs"
 SRC_PKG = REPO_ROOT / "src"
 SUBDOC = REPO_ROOT / "src" / "karaoke" / "docs" / "index.md"
+# Local-only material (gitignored, third-party stills): never copied into the wiki.
+LOCAL_ONLY = ("concepts", "mood-art-reference")
 
 
 def repo_version() -> str:
@@ -257,6 +259,8 @@ def build(api_only: bool = False) -> None:
             continue
         rel = src.relative_to(SRC_DOCS)
         if rel.parts and rel.parts[0] == "stylesheets":
+            continue
+        if rel.parts[: len(LOCAL_ONLY)] == LOCAL_ONLY:
             continue
         dst = DST_CONTENT / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
