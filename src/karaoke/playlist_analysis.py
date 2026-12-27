@@ -34,11 +34,14 @@ DECADE_WORDS = {"1950s": "fifties", "1960s": "sixties", "1970s": "seventies", "1
                 "1990s": "nineties", "2000s": "two-thousands", "2010s": "twenty-tens",
                 "2020s": "twenty-twenties"}
 ARC_THRESHOLD = {"bpm": 8.0, "energy": 0.05}  # change needed between the thirds to call an arc
-WRITE_UP_VERSION = 1  # bump when the write-up text rules change, so cached texts are redone
+WRITE_UP_VERSION = 2  # bump when the write-up text rules change, so cached texts are redone
 # A guest credit in a title or artist string: "feat. X", "ft X", "featuring X".
 FEATURING = re.compile(r"\b(?:feat|ft|featuring)\.?\s+([^()\[\]\-/]+)", re.IGNORECASE)
 SORT_MIN_RHO = 0.5  # rank correlation with position needed to call a playlist sorted
 SORT_MIN_KNOWN = 8  # tracks with a value needed before a sort is claimed
+_TAGLINE_CLICHES = ("let's go", "let’s go", "swing your hips", "let's dance", "let’s dance",
+                    "dusty roads", "let's bleed", "let’s bleed", "totally tubular")
+_GARBLE_RE = re.compile(r"(?:\b\d+%\s+\d+%|\bpercentile\b.*\bpercentile\b|\b(\w+)\s+\1\b)", re.IGNORECASE)
 
 
 def _primary_artist(credit: Any) -> str:
@@ -165,12 +168,23 @@ def _journeys(tracks: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
         return c
 
     journeys = [(i, t) for i, t in rows if len(set(
-        x.strip() for x in str(t["mood_summary"].get("arc") or "").split("→") if x.strip())) >= 2]
+        x.strip() for x in str(t["mood_summary"].get("arc") or "").split("→") if x.strip())) >= 2
+        and t["mood_summary"].get("swing_count", 0) >= 2]
     if journeys:
-        i, t = max(journeys, key=lambda it: (it[1]["mood_summary"].get("swing_count", 0),
-                                             it[1]["mood_summary"].get("swings_per_minute", 0)))
-        if t["mood_summary"].get("swing_count", 0) >= 2:
-            out["journey"] = card(i, t)
+        # Prefer normal-length songs (largest turn within 8 min) ranked by swings_per_minute
+        # so 20-minute live sessions / full-album rips don't hijack every Spotlight.
+        def _swing_at(t: dict[str, Any]) -> float:
+            sw = t["mood_summary"].get("swings") or []
+            if not sw:
+                return 0.0
+            big = max(sw, key=lambda s: s.get("jump", 0))
+            return float(big.get("at_s") or 0.0)
+
+        normal = [(i, t) for i, t in journeys if _swing_at(t) <= 480.0]
+        pool = normal or journeys
+        i, t = max(pool, key=lambda it: (it[1]["mood_summary"].get("swings_per_minute", 0),
+                                         it[1]["mood_summary"].get("swing_count", 0)))
+        out["journey"] = card(i, t)
     bordered = [(i, t) for i, t in rows if (t["mood_summary"].get("borderline_share") or 0) > 0]
     if bordered:
         i, t = max(bordered, key=lambda it: it[1]["mood_summary"]["borderline_share"])
@@ -326,9 +340,41 @@ def _pct(share: float) -> str:
     return f"{round(share * 100)}%"
 
 
+def _human_views(views: int) -> str:
+    """Compact human-readable YouTube view count: 2.8B, 259M, 13.7M, 520K, 5,000."""
+    if views >= 1_000_000_000:
+        return f"{views / 1_000_000_000:.1f}B"
+    if views >= 100_000_000:
+        return f"{round(views / 1_000_000)}M"
+    if views >= 1_000_000:
+        return f"{views / 1_000_000:.1f}M"
+    if views >= 100_000:
+        return f"{round(views / 1_000)}K"
+    if views >= 10_000:
+        return f"{views / 1_000:.1f}K"
+    return f"{views:,}"
+
+
 def _listed(names: list[str]) -> str:
     """'A', 'A and B', 'A, B and C'."""
     return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+
+
+def _stats_strip(f: dict[str, Any]) -> str:
+    """Deterministic scannable one-line metadata strip for published playlist descriptions."""
+    parts: list[str] = []
+    if f.get("tracks"):
+        parts.append(f"{f['tracks']} tracks")
+    y = f.get("years")
+    if y:
+        parts.append(f"{y['min']}–{y['max']}" if y["min"] != y["max"] else str(y["min"]))
+    if f.get("bpm"):
+        parts.append(f"~{f['bpm']['median']} BPM")
+    if f.get("artists"):
+        parts.append(f"{f['artists']['distinct']} artists")
+    if f.get("genres"):
+        parts.append(", ".join(g["genre"].title() for g in f["genres"][:3]))
+    return " · ".join(parts)
 
 
 def claims(f: dict[str, Any]) -> list[str]:
@@ -347,18 +393,18 @@ def claims(f: dict[str, Any]) -> list[str]:
         decades = f.get("decades", {})
         if decades:
             top_d, top_s = max(decades.items(), key=lambda kv: kv[1])
-            if top_s > 0.5:
+            if top_s >= 0.99:
+                out.append(f"All tracks are from the {top_d}.")
+            elif top_s > 0.5:
                 out.append(f"A majority ({_pct(top_s)}) of tracks are from the {top_d}.")
             else:
                 out.append(f"The {top_d} have the largest share of tracks, {_pct(top_s)}.")
     if f.get("bpm"):
         b = f["bpm"]
-        out.append(f"Median tempo {b['median']} BPM; 10th to 90th percentile {b['p10']} to {b['p90']} BPM.")
+        out.append(f"Median tempo {b['median']} BPM (range {b['p10']} to {b['p90']} BPM).")
     if f.get("arc"):
         out.append(f["arc"])  # energy, tempo and mood early vs late, computed in facts()
-    if f.get("sorted_by", "").startswith("no clear order"):
-        out.append("The order does not follow year, tempo or energy.")
-    elif f.get("sorted_by"):
+    if f.get("sorted_by") and not f["sorted_by"].startswith("no clear order"):
         out.append(f"The order follows {f['sorted_by'].split(' (')[0]} ({f['sorted_by'].split('(')[1].split(',')[0]}).")
     if f.get("genres_known") == 0:
         out.append("Genre data is missing for this playlist.")
@@ -387,24 +433,29 @@ def claims(f: dict[str, Any]) -> list[str]:
     fe = f.get("featuring")
     if fe and fe["tracks"]:
         guests = ", ".join(g["artist"] for g in fe["guests"][:3])
-        out.append(f"{fe['tracks']} tracks credit a featured guest; guests include {guests}.")
+        noun = "track credits" if fe["tracks"] == 1 else "tracks credit"
+        out.append(f"{fe['tracks']} {noun} a featured guest; guests include {guests}.")
     p = f.get("popularity")
     if p:
         t = p["top_tracks"][0]
-        out.append(f"The most-viewed track is {t['title']} by {t['artist']}, "
-                   f"{t['views']:,} views of its YouTube video.")
+        out.append(f"Most-viewed YouTube video: {t['title']} by {t['artist']} ({_human_views(t['views'])} views).")
         if p["top_artists"]:
             ta = p["top_artists"][0]
-            out.append(f"Summed video views of its tracks are highest for {ta['artist']}, {ta['views']:,}.")
+            # Avoid repeating the same artist + same view count when one video accounts for it
+            same_artist = _primary_artist(t["artist"]).lower() == ta["artist"].lower()
+            if not same_artist or ta["views"] > t["views"] * 1.15:
+                out.append(f"Most-viewed artist across tracks: {ta['artist']} ({_human_views(ta['views'])} total views).")
     return out
 
 
 CLAIMS_PROMPT = (
-    "You write a short note about a karaoke playlist for the people running the night. "
-    "The user message lists verified claims, one per line. Write two or three plain sentences "
-    "using only those claims. Copy every number exactly as written. Do not add a claim, a "
-    "comparison or a word such as most, largest or majority unless the claims say it. "
-    "Reply as a JSON object with one key: description (the sentences)."
+    "You write crisp, natural liner notes for a public music playlist. "
+    "The user message lists verified facts, one per line. Synthesize the most interesting "
+    "facts into 2 or 3 tight, readable sentences (under 80 words) — do NOT copy the lines "
+    "verbatim or dump every statistic like a spreadsheet. Highlight the sound (genres, mood "
+    "or arc), standout artists or guests, and the biggest YouTube track. Keep every number "
+    "and name exact; plain text only (no markdown asterisks). Never invent claims, artists, "
+    "or figures not in the list. Reply as a JSON object with one key: description."
 )
 
 DESCRIBE_SCHEMA: dict[str, Any] = {
@@ -444,8 +495,10 @@ SYSTEM_PROMPT = (
     "phrase on how the night moves).")
 
 TAGLINE_PROMPT = (
-    "Write ONE playful karaoke tagline for the playlist named in the user message. At most "
-    "ten words. No numbers, no years, no quotation marks. Reply with the tagline only.")
+    "Write ONE vivid, punchy liner-note tagline (4 to 9 words) for the playlist described in "
+    "the user message. Match its genre and mood. No numbers, no years, no quotation marks. "
+    "Avoid clichés like 'let's go', 'swing your hips', 'let's dance', 'vibes', or 'dusty roads'. "
+    "Reply with the tagline only.")
 
 
 def _parse_reply(text: str) -> dict[str, str]:
@@ -473,17 +526,21 @@ def describe(playlist_facts: dict[str, Any], model: str = WRITE_UP_MODEL,
     variant "facts": the facts as JSON, free prompt (the original).
     variant "claims": computed claim lines, schema-constrained JSON reply.
     """
+    out: dict[str, Any] = {}
     try:
-        if variant == "claims":
-            text = _ollama_chat(model, CLAIMS_PROMPT, "\n".join(claims(playlist_facts)),
-                                _base_url(url), timeout, fmt=DESCRIBE_SCHEMA)
-        else:
-            text = _ollama_chat(model, SYSTEM_PROMPT, json.dumps(playlist_facts, indent=1),
-                                _base_url(url), timeout)
+        for attempt in range(2):
+            if variant == "claims":
+                text = _ollama_chat(model, CLAIMS_PROMPT, "\n".join(claims(playlist_facts)),
+                                    _base_url(url), timeout, fmt=DESCRIBE_SCHEMA)
+            else:
+                text = _ollama_chat(model, SYSTEM_PROMPT, json.dumps(playlist_facts, indent=1),
+                                    _base_url(url), timeout)
+            out = _parse_reply(text)
+            if not _GARBLE_RE.search(out.get("description", "")) or attempt == 1:
+                break
     except Exception as exc:  # network or model errors: the facts still stand alone
         log.warning("playlist analysis: Ollama write-up skipped: %s", exc)
         return {}
-    out = _parse_reply(text)
     if variant == "claims":
         out["arc"] = playlist_facts.get("arc", "")  # computed, never model-written
     out["model"] = model
@@ -492,30 +549,49 @@ def describe(playlist_facts: dict[str, Any], model: str = WRITE_UP_MODEL,
     return out
 
 
-def _tagline_name(name: str) -> str:
-    """The playlist title with its years spelled out, so the tagline model sees no figures."""
+def _tagline_name(name: str, playlist_facts: Optional[dict[str, Any]] = None) -> str:
+    """The playlist title (years spelled out) plus digit-free mood/genre/artist hints."""
     for digits, word in DECADE_WORDS.items():
         name = name.replace(digits, word)
-    return name
+    if not playlist_facts:
+        return name
+    hints: list[str] = []
+    moods = [m["mood"] for m in (playlist_facts.get("moods") or [])[:2] if m.get("mood")]
+    if moods:
+        hints.append("mood: " + ", ".join(moods))
+    genres = [g["genre"] for g in (playlist_facts.get("genres") or [])[:2] if g.get("genre")]
+    if genres:
+        hints.append("genres: " + ", ".join(genres))
+    artists = [a["artist"] for a in ((playlist_facts.get("artists") or {}).get("top") or [])[:2]
+               if a.get("artist") and not any(ch.isdigit() for ch in a["artist"])]
+    if artists:
+        hints.append("artists: " + ", ".join(artists))
+    if not hints:
+        return name
+    return f"{name} ({'; '.join(hints)})"
 
 
 def tagline(name: str, model: str = TAGLINE_MODEL, url: Optional[str] = None,
-            timeout: float = 60.0) -> dict[str, Any]:
-    """A playful tagline from the tagline model. {} if Ollama is unreachable.
+            timeout: float = 60.0, playlist_facts: Optional[dict[str, Any]] = None) -> dict[str, Any]:
+    """A punchy tagline from the tagline model. {} if Ollama is unreachable.
 
-    The model is given only the title. A reply with a digit, or one that runs long, is
-    dropped rather than shown, because a figure in a tagline would be an invention.
+    The model sees only digit-free context (title + optional mood/genres/artists).
+    Replies with digits, clichés, or excessive length are retried/dropped.
     """
+    prompt_user = _tagline_name(name, playlist_facts=playlist_facts)
+    fallback = ""
     try:
-        for _ in range(2):  # one retry: a single bad sample should not leave the line empty
-            text = _ollama_chat(model, TAGLINE_PROMPT, _tagline_name(name), _base_url(url), timeout)
+        for _ in range(3):
+            text = _ollama_chat(model, TAGLINE_PROMPT, prompt_user, _base_url(url), timeout)
             line = text.strip().splitlines()[0].strip().strip("\"'“”") if text.strip() else ""
             if line and not any(ch.isdigit() for ch in line) and len(line.split()) <= 12:
-                return {"tagline": line, "model": model, "ai_generated": True}
+                if not any(c in line.lower() for c in _TAGLINE_CLICHES):
+                    return {"tagline": line, "model": model, "ai_generated": True}
+                fallback = fallback or line
     except Exception as exc:
         log.warning("playlist analysis: tagline skipped: %s", exc)
         return {}
-    return {"tagline": "", "model": model, "ai_generated": True}
+    return {"tagline": fallback, "model": model, "ai_generated": True}
 
 
 def load_tracks(playlist_id: str, conn: Any) -> tuple[Optional[str], list[dict[str, Any]]]:
@@ -583,7 +659,10 @@ def lyric_quote(track_id: Any, conn: Any, at_s: Optional[float] = None) -> Optio
 NOTICE_URL = "https://github.com/violetina/karaoke/blob/main/docs/concepts/playlist-analysis.md"
 
 
-def _notice(models: dict[str, str]) -> str:
+def _notice(models: dict[str, str], *, published: bool = False) -> str:
+    if published:
+        return ("Auto-curated from the local karaoke graph; write-up by local models "
+                f"({models['description']}, {models['tagline']}). More: {NOTICE_URL}")
     return ("AI-generated. Every figure and claim is computed from the local karaoke graph; "
             "the description and tagline are written by small local models "
             f"({models['description']}, {models['tagline']}). Review before publishing. "
@@ -617,7 +696,8 @@ def analyse(playlist_id: str, conn: Any = None, with_llm: bool = True,
             c.close()
     if with_llm and tracks:
         desc = describe(result["facts"], model=model, url=url, variant=variant)
-        tag = tagline(name or playlist_id, model=tagline_model, url=url)
+        tag = tagline(name or playlist_id, model=tagline_model, url=url,
+                      playlist_facts=result["facts"])
         if desc or tag.get("tagline"):
             models = {"tagline": tagline_model, "description": model}
             result["write_up"] = {
@@ -633,10 +713,10 @@ def analyse(playlist_id: str, conn: Any = None, with_llm: bool = True,
 
 
 def playlist_text(playlist_id: str, conn: Any, rule_description: str = "") -> str:
-    """The text published as a playlist's YouTube description: the rule line, then the AI
-    write-up with its notice and the computed spotlight. Cached against the track list, so
-    it is rewritten only when the tracks, the rule line or the models change, or when the
-    playlist is recreated (smart_playlists deletes the cache entry then).
+    """The text published as a playlist's YouTube description: tagline, natural AI summary,
+    compact deterministic metadata strip, song spotlight, and clean public AI notice.
+    Cached against the track list so it is rewritten only when tracks, models, or
+    ``WRITE_UP_VERSION`` change.
 
     Returns "" when the write-up cannot be made (Ollama down): the caller then keeps the
     rule line alone rather than publishing without the AI label.
@@ -653,23 +733,30 @@ def playlist_text(playlist_id: str, conn: Any, rule_description: str = "") -> st
     cached = localcache.get_write_up(playlist_id, conn=conn)
     if cached and cached["content_hash"] == key:
         return cached["text"]
-    w = analyse(playlist_id, conn=conn, with_llm=True).get("write_up") or {}
+    res = analyse(playlist_id, conn=conn, with_llm=True)
+    w = res.get("write_up") or {}
     if not w.get("description"):
         return ""
-    ai = [w["tagline"]] if w.get("tagline") else []
-    ai.append(w["description"])
-    spot = ((facts(tracks, name=name).get("journeys") or {}).get("journey") or None)
+    f = res.get("facts") or {}
+    parts: list[str] = []
+    if w.get("tagline"):
+        parts.append(w["tagline"].replace("*", ""))
+    parts.append(w["description"].replace("*", ""))
+    meta_lines: list[str] = []
+    strip = _stats_strip(f)
+    if strip:
+        meta_lines.append(strip)
+    spot = ((f.get("journeys") or {}).get("journey") or None)
     if spot:
-        at = (spot.get("largest_swing") or {}).get("at_s")
-        q = lyric_quote(spot["track_id"], conn, at) if spot.get("track_id") is not None else None
+        q = spot.get("quote")
         line = ""
         if q:
             when = f" at {q['at']}" if q.get("at") else ""
-            line = f' Lyric{when}: "{q["line"]}"'
-        ai.append(f"Spotlight: {spot['sentence']}{line}")
-    parts = [rule_description.strip()] if rule_description.strip() else []
-    parts.append("\n".join(ai))
-    parts.append(w["notice"])
+            line = f' — "{q["line"]}" ({when.strip()})' if when else f' — "{q["line"]}"'
+        meta_lines.append(f"Spotlight: {spot['sentence']}{line}")
+    if meta_lines:
+        parts.append("\n".join(meta_lines))
+    parts.append(_notice(w.get("models") or models, published=True))
     text = "\n\n".join(parts)
     localcache.save_write_up(playlist_id, key, text, conn=conn)
     return text

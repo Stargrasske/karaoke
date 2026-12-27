@@ -154,12 +154,87 @@ def test_majority_is_only_said_above_half():
     assert "A majority of tracks are rock." in pa.claims(genre)
 
 
-def test_claims_carry_the_figures_exactly_as_computed():
+def test_claims_carry_human_views_and_deduplicate_same_artist():
     f = {"tracks": 3, "popularity": {"top_tracks": [
         {"title": "Song", "artist": "Band", "views": 2129048516}], "top_artists": [
         {"artist": "Band", "views": 2129048516}]}}
     lines = pa.claims(f)
-    assert any("2,129,048,516 views" in x for x in lines)
+    assert any("2.1B views" in x for x in lines)
+    assert not any("Most-viewed artist across tracks" in x for x in lines)
+
+    f_diff = {"tracks": 3, "popularity": {"top_tracks": [
+        {"title": "Song", "artist": "Band", "views": 13449715}], "top_artists": [
+        {"artist": "Other", "views": 21067904}]}}
+    lines2 = pa.claims(f_diff)
+    assert any("13.4M views" in x for x in lines2)
+    assert any("Other (21.1M total views)" in x for x in lines2)
+
+
+def test_claims_grammar_for_100pct_decade_and_single_guest():
+    f = {
+        "tracks": 10,
+        "years": {"known": 10, "min": 1970, "max": 1979, "median": 1975},
+        "decades": {"1970s": 1.0},
+        "featuring": {"tracks": 1, "guests": [{"artist": "Dave Grohl", "tracks": 1}]},
+        "sorted_by": "no clear order (looks curated by feel or shuffled)",
+    }
+    lines = pa.claims(f)
+    assert "All tracks are from the 1970s." in lines
+    assert not any("majority (100%)" in x for x in lines)
+    assert "1 track credits a featured guest; guests include Dave Grohl." in lines
+    assert not any("does not follow year" in x for x in lines)
+
+
+def test_journeys_prefers_normal_length_song_over_long_live_session():
+    tracks = [
+        {"track_id": 1, "title": "Live 20min Jam", "artist": "JamBand", "mood": "angry", "mood_summary": {
+            "arc": "angry → tender", "shares": {"angry": 0.5, "tender": 0.5},
+            "swing_count": 12, "swings_per_minute": 0.6, "borderline_share": 0.1,
+            "swings": [{"at_s": 900.0, "from": "angry", "to": "tender", "jump": 0.9}]}},
+        {"track_id": 2, "title": "Sharp Song", "artist": "Band", "mood": "sad", "mood_summary": {
+            "arc": "sad → happy", "shares": {"sad": 0.5, "happy": 0.5},
+            "swing_count": 4, "swings_per_minute": 1.1, "borderline_share": 0.1,
+            "swings": [{"at_s": 120.0, "from": "sad", "to": "happy", "jump": 0.8}]}},
+    ]
+    j = pa._journeys(tracks)
+    assert j["journey"]["title"] == "Sharp Song"
+
+
+def test_tagline_retries_cliches_and_uses_digit_free_facts(monkeypatch):
+    replies = iter(["Swing your hips, let's go!", "Velvet static through midnight air"])
+    seen = {}
+
+    def fake(model, system, user, url, timeout):
+        seen["user"] = user
+        return next(replies)
+
+    monkeypatch.setattr(pa, "_ollama_chat", fake)
+    f = {"moods": [{"mood": "tender", "share": 0.7}],
+         "genres": [{"genre": "ambient", "share": 0.4}],
+         "artists": {"top": [{"artist": "Aphex Twin", "tracks": 2}, {"artist": "65daysofstatic", "tracks": 2}]}}
+    out = pa.tagline("Genre: Ambient", playlist_facts=f)
+    assert out["tagline"] == "Velvet static through midnight air"
+    assert "Aphex Twin" in seen["user"]
+    assert "65daysofstatic" not in seen["user"]  # digits stripped out of tagline prompt
+    assert not any(ch.isdigit() for ch in seen["user"])
+
+
+def test_published_notice_omits_review_before_publishing():
+    n = pa._notice({"description": "qwen3:4b-instruct", "tagline": "gemma3:1b"}, published=True)
+    assert "Review before publishing" not in n
+    assert pa.NOTICE_URL in n
+    assert "qwen3:4b-instruct" in n
+
+
+def test_stats_strip_formats_compact_summary_line():
+    f = {
+        "tracks": 99,
+        "years": {"min": 1970, "max": 1979},
+        "bpm": {"median": 123},
+        "artists": {"distinct": 85},
+        "genres": [{"genre": "progressive rock", "share": 0.12}, {"genre": "rock", "share": 0.11}],
+    }
+    assert pa._stats_strip(f) == "99 tracks · 1970–1979 · ~123 BPM · 85 artists · Progressive Rock, Rock"
 
 
 def test_claims_variant_sends_claim_lines_and_the_json_schema(monkeypatch):
