@@ -1,10 +1,10 @@
 # Mood art: what the pictures are, and where they come from
 
-Current as of 2026-12-27, third revision. The stage still shows its original endpoints. The new picture is a preview on port 8770, so you can see it live before anything changes on stage. The concept has changed many times (see [History](#history)); this page says what the code does now.
+Current as of 2026-12-27, fourth revision. On the stage, MIX (the default mode) now draws the chord picture. RINGS and PIXELS are unchanged. The preview on port 8770 draws the same picture, for trying inputs by hand. The concept has changed many times (see [History](#history)); this page says what the code does now.
 
-## The stage (unchanged)
+## The stage
 
-The mood square on the stage shows one of five sources, chosen by endpoint.
+The mood square on the stage shows one of five sources, chosen by endpoint. MIX (the default) does not use this table. It draws the chord picture described under [The preview](#the-preview-port-8770).
 
 | Source | Endpoint | Size | What it is | Random? |
 |---|---|---|---|---|
@@ -14,7 +14,7 @@ The mood square on the stage shows one of five sources, chosen by endpoint.
 | Mood still | `/api/mood-still` | 1920 × 1080 PNG | Rings, glow and a title plate, driven by key, BPM, energy, mood and chord | deterministic per query |
 | Pixel grid | `/api/mood-pixels` | 32 × 32 JSON | The computed mosaic as cell values, for web clients | no |
 
-On the stage, `/api/mood-art` flips a coin on each request: half the time a base image, half the time the computed mosaic. The stage's mosaic also draws a random shuffle and jitter per cell (`stage_view.reseedPixelRandomizer`, seed 1337), so a cover reads as speckle. That is the main reason the stage looks noisy, and it is not chord-driven.
+The classic mosaic (PIXELS, and MIX when the stage starts with `KARAOKE_STAGE_MIX=classic`) mixes the cover and the base image cell by cell, at random: a per-cell permutation, threshold and jitter (`stage_view.reseedPixelRandomizer`, seed 1337). A cover reads as speckle that way. That is the main reason the classic view looks noisy, and it is not chord-driven. The stage page does not call `/api/mood-art`.
 
 ## Base images
 
@@ -46,7 +46,7 @@ The endpoint and all parameters are in [api.md](../api.md#mood-pictures-http-and
 
 ### How `since` is measured
 
-The stage state gives the current chord and the next one with `next_chord_in`, but not when the current chord began. The preview keeps the time at which the stage predicted each change, and uses it as the onset. The stage state is slow under load (about 5 s), so the onset is never later than the poll that saw it.
+The stage state now gives `chord_since` (seconds the chord has sounded, from the chord timeline), `chord_root` and `chord_intervals`, so the stage's picture needs no estimate. While the stage is paused, its clock stops. The preview does not get `chord_since`. It keeps the time at which the stage first reported each change and uses that as the onset, so its `since` can lag the stage by a few seconds under load.
 
 ## Mood still (1920 × 1080)
 
@@ -58,8 +58,8 @@ The stage state gives the current chord and the next one with `next_chord_in`, b
 
 ## Where it shows
 
-- **Stage** (`:8765`): the mood square. Unchanged.
-- **Dashboard** (`:8900`): `/mood/embedded` and its proxies call the stage on `:8765`.
+- **Stage** (`:8765`): the mood square. MIX (the default) is the chord picture. RINGS and PIXELS are unchanged.
+- **Dashboard** (`:8900`): `/mood/embedded` renders the same page in the dashboard process, so its MIX is the chord picture too.
 - **TUI**: the mood panel uses `moodframe.image_for()` in-process.
 - **Preview** (`:8770`): the new API and the viewer. Not on stage.
 
@@ -89,6 +89,7 @@ The stage state gives the current chord and the next one with `next_chord_in`, b
 6. A 64 × 64 sound-reactive mosaic (the `PIXELS` view in older notes) and `/api/mood-art`, which flips between the two.
 7. A first preview on `:8770`: rings from the colour target, square-cropped covers, and ring base images. Covers were mixed in per cell at random, which read as speckle.
 8. The current preview: the triad figure drawn from the chord on stage, a flash at each change, covers only in blocks around the triad in `mosaic` mode, and the ring images kept off the stage.
+9. The stage's MIX mode draws the chord picture: the preview's math at 64 cells, from the chord fields in the stage state. RINGS and PIXELS are unchanged.
 
 ## Known issues
 
@@ -96,11 +97,11 @@ The stage state gives the current chord and the next one with `next_chord_in`, b
 - **The change flash is subtle.** Full brightness at 0 s and 0.6 at steady. It reads in side-by-side frames, but not at a glance on a moving picture.
 - **Rings-only colours look flat.** The colour is the mood's target, so `happy` is yellow-olive. The colour was kept at your request, not tuned.
 - **Thin lines at small grids.** At 16 cells the spokes are one cell wide and mostly disappear.
-- **The stage is not on the new picture.** The stage (`:8765`) still uses the old endpoints and its random per-cell mosaic.
-- **`since` lags.** It is measured from stage polls, which can take up to about 5 s under load.
+- **RINGS and PIXELS on the stage are the old views.** Only MIX uses the chord picture. The classic mosaic remains for those two modes, and for MIX under `KARAOKE_STAGE_MIX=classic`.
+- **The preview's `since` lags.** It is measured from stage polls, which can take a few seconds under load. The stage's own picture uses `chord_since` and does not lag this way.
 - **Stage cover stretch.** On the stage, covers are stretched to 64 × 64 without a crop. The preview crops them.
 - **Cover pool shape.** Of 935 cached covers, 585 are 16:9, and 70 of those have black side bars. Scoring uses colour only, not content.
-- **The stage state is slow.** `/api/stage/state` took about 4.8 s under load.
+- **`/api/health` is slow under load.** It answered in 14 s at 14:22, while `/api/stage/state` answered in 0.2 s at the same time. The dashboard probe gives up at 1.5 s, so the dashboard shows the stage API red.
 
 ## Checks
 
@@ -111,6 +112,8 @@ The stage state gives the current chord and the next one with `next_chord_in`, b
 - Mosaic, `happy`, Am and C: the cover sits in blocks around the triad, and the block area changes between the two chords. A reviewer would still say the cover blocks are coarse at 64 cells.
 - Scenes against ring images for six moods: the rings take the mood's colour and do not look like noise. They look different from the scenes.
 - Stage, 12 requests to `/api/mood-feeling-image?mood=sad`: only scene images (6 of `1.png`, 6 of `2.png`).
+- Stage MIX, read from the live page on 2026-12-27: the canvas changes between frames, and the page logs no script errors. With the clock paused, a stand-in state for chord A lights the dots for E, C♯ and A. Changing it to Dmaj7 lights D and F♯, darkens E, and leaves C♯ and A lit.
+- The stage's math matches `moodpic` at 64 cells. `tests/test_stage_chord_picture.py` allows a difference of at most 1 per channel, and requires at least 98% of pixels to match exactly.
 
 Earlier the same day: the feeling image for `angry` is a fire field with sparks, readable at 64 px. The cover sample for `sad` is a 1280 × 720 frame with black side bars.
 

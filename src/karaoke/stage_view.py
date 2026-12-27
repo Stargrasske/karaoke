@@ -118,13 +118,33 @@ def _live_listener() -> Optional[dict[str, Any]]:
     return None
 
 
+def _chord_figure(timeline: dict[str, Any], position_s: float, name: Optional[str]) -> dict[str, Any]:
+    """Where the chord under the playhead began, and its triad, for the mood picture."""
+    from . import moodpic
+
+    if not name:
+        return {"chord_since": None, "chord_root": None, "chord_intervals": None}
+    since = None
+    for row in timeline.get("chords") or []:
+        if row["at"] <= position_s < row["end"]:
+            since = round(position_s - row["at"], 2)
+            break
+    tones = moodpic.chord_tones(name)
+    return {
+        "chord_since": since,
+        "chord_root": tones[0] if tones else None,
+        "chord_intervals": list(tones[1]) if tones else None,
+    }
+
+
 def _chord_state(track_id: Optional[int], position_s: float,
                  duration: float) -> dict[str, Any]:
     """The chord under the playhead, filling the track's timeline if missing."""
     from . import chord_timeline, localcache
 
     empty = {"chord": None, "chord_roman": None, "next_chord": None,
-             "next_chord_in": None, "harmony_style": None}
+             "next_chord_in": None, "harmony_style": None,
+             "chord_since": None, "chord_root": None, "chord_intervals": None}
     if track_id is None:
         return empty
     checked_at, timeline = _chord_cache.get(track_id, (0.0, None))
@@ -141,6 +161,7 @@ def _chord_state(track_id: Optional[int], position_s: float,
         return empty
     out = chord_timeline.at(timeline, position_s)
     out["harmony_style"] = (timeline.get("harmony") or {}).get("style")
+    out.update(_chord_figure(timeline, position_s, out.get("chord")))
     return out
 
 
@@ -1311,6 +1332,152 @@ def render_dancers_html() -> str:
 
 
 
+# The mood picture's pure math, in the stage's script. tests/test_stage_chord_picture.py runs it in Node
+# and checks it against karaoke.moodpic. Keep the two in step.
+_CHORD_MATH_JS = r"""const CHORD_FLASH_S = 1.5;      // the triad flashes at a chord change and settles over this long
+const CHORD_STEADY = 0.6;       // the triad's brightness once settled
+const CHORD_PULSE_S = 2.0;      // seconds for the rings to move out by one ring
+const CHORD_FIGURE_LENGTH = 0.42;
+const CHORD_RING_ALPHA = 0.30;  // most the rings tint the base
+
+// Python's round(): halves go to the even neighbour, as np.round does.
+function pyRound(v) {
+  const f = Math.floor(v), d = v - f;
+  if (d === 0.5) return f % 2 === 0 ? f : f + 1;
+  return Math.round(v);
+}
+function mod1(x) { return ((x % 1) + 1) % 1; }
+
+// HSV to RGB, each channel 0..1: the formula of karaoke.moodpic._hsv and colorsys.
+function hsvRgb(h, s, v) {
+  const i = Math.floor(h * 6) % 6, f = h * 6 - Math.floor(h * 6);
+  const p = v * (1 - s), q = v * (1 - f * s), t = v * (1 - (1 - f) * s);
+  if (i === 0) return [v, t, p];
+  if (i === 1) return [q, v, p];
+  if (i === 2) return [p, v, t];
+  if (i === 3) return [p, q, v];
+  if (i === 4) return [t, p, v];
+  return [v, p, q];
+}
+
+function flashLevel(since) {
+  if (since === null || since === undefined) return CHORD_STEADY;
+  return CHORD_STEADY + (1 - CHORD_STEADY) * Math.max(0, 1 - Math.max(0, since) / CHORD_FLASH_S);
+}
+
+// Concentric rings in the mood colour, moving outward with `since`. Writes 0..1 floats into out.
+function ringsField(target, root, since, n, energy, out) {
+  const count = 2 + pyRound(4 * energy);
+  const phase = 2 * Math.PI * (Math.max(0, since || 0) / CHORD_PULSE_S);
+  const amp = Math.min(0.5, 0.9 * target.contrast);
+  const sat = Math.min(1, Math.max(0, target.saturation));
+  for (let yy = 0; yy < n; yy++) {
+    for (let xx = 0; xx < n; xx++) {
+      const x = (xx + 0.5) / n - 0.5, y = (yy + 0.5) / n - 0.5;
+      const radius = Math.hypot(x, y) * 2.0;
+      const wave = 0.5 + 0.5 * Math.cos(2 * Math.PI * count * radius - phase);
+      const value = Math.min(1, Math.max(0, target.value + amp * (wave - 0.5)));
+      const hue = mod1(target.hue + 0.03 * (root / 12) + 0.04 * (wave - 0.5));
+      const rgb = hsvRgb(hue, sat, value);
+      const k = (yy * n + xx) * 3;
+      out[k] = rgb[0]; out[k + 1] = rgb[1]; out[k + 2] = rgb[2];
+    }
+  }
+  return out;
+}
+
+// For each note of the chord: a spoke, its dark outline and a dot, as n*n maps. Built once per chord.
+function toneMaps(root, intervals, n) {
+  const c = n / 2, width = Math.max(0.8, 0.8 * n / 64), dotSigma = Math.max(1.0, 2.0 * n / 64);
+  const length = CHORD_FIGURE_LENGTH * n;
+  return intervals.map((interval, k) => {
+    const pitch = (root + interval) % 12;
+    const a = pitch / 12 * 2 * Math.PI;
+    const dx = Math.sin(a), dy = -Math.cos(a);
+    const spoke = new Float64Array(n * n), outline = new Float64Array(n * n), dot = new Float64Array(n * n);
+    const s = dotSigma * (k === 0 ? 1.6 : 1.2);
+    const ex = c + dx * length, ey = c + dy * length;
+    for (let yy = 0; yy < n; yy++) {
+      for (let xx = 0; xx < n; xx++) {
+        const px = xx + 0.5, py = yy + 0.5, idx = yy * n + xx;
+        const t = Math.min(1, Math.max(0, ((px - c) * dx + (py - c) * dy) / length));
+        const dist = Math.hypot(px - (c + t * dx * length), py - (c + t * dy * length));
+        spoke[idx] = Math.min(1, Math.max(0, 1 - dist / width));
+        outline[idx] = Math.min(1, Math.max(0, 1 - dist / (2 * width)));
+        dot[idx] = Math.exp(-((px - ex) ** 2 + (py - ey) ** 2) / (2 * s * s));
+      }
+    }
+    return { pitch, spoke, outline, dot };
+  });
+}
+
+// Each note drawn as a coloured spoke and dot, outlined dark, at the level for `since`. In place, 0..255 floats.
+function applyFigure(out, maps, since) {
+  const level = flashLevel(since);
+  for (const m of maps) {
+    const col = hsvRgb(m.pitch / 12, 0.85, 1.0).map((v) => v * 255);
+    for (let i = 0; i < m.spoke.length; i++) {
+      const k = i * 3;
+      const o = 1 - 0.55 * level * m.outline[i];
+      let r = out[k] * o, g = out[k + 1] * o, b = out[k + 2] * o;
+      const a = 0.95 * level * m.spoke[i];
+      r = r * (1 - a) + col[0] * a; g = g * (1 - a) + col[1] * a; b = b * (1 - a) + col[2] * a;
+      const d = 0.95 * level * m.dot[i];
+      r = r * (1 - d) + col[0] * d; g = g * (1 - d) + col[1] * d; b = b * (1 - d) + col[2] * d;
+      out[k] = r; out[k + 1] = g; out[k + 2] = b;
+    }
+  }
+  return out;
+}
+
+// One moment of the picture: rings tinted onto the base, then the triad. Writes RGBA into rgbaOut.
+// base is RGBA (n*n*4) or null; scratch holds two n*n*3 float buffers.
+function renderChordFrame(target, root, intervals, maps, since, energy, n, base, scratch, rgbaOut) {
+  const e = Math.min(1, Math.max(0, energy == null ? 0.5 : energy));
+  ringsField(target, root, since, n, e, scratch.rings);
+  const mixed = scratch.mixed;
+  for (let i = 0; i < n * n; i++) {
+    const k = i * 3;
+    const r = pyRound(scratch.rings[k] * 255), g = pyRound(scratch.rings[k + 1] * 255), b = pyRound(scratch.rings[k + 2] * 255);
+    if (base) {
+      const a = CHORD_RING_ALPHA * ((r + g + b) / 3 / 255);
+      mixed[k] = pyRound(base[i * 4] * (1 - a) + r * a);
+      mixed[k + 1] = pyRound(base[i * 4 + 1] * (1 - a) + g * a);
+      mixed[k + 2] = pyRound(base[i * 4 + 2] * (1 - a) + b * a);
+    } else {
+      mixed[k] = r; mixed[k + 1] = g; mixed[k + 2] = b;
+    }
+  }
+  if (intervals.length) applyFigure(mixed, maps, since);
+  for (let i = 0; i < n * n; i++) {
+    const k = i * 3;
+    rgbaOut[i * 4] = pyRound(mixed[k]);
+    rgbaOut[i * 4 + 1] = pyRound(mixed[k + 1]);
+    rgbaOut[i * 4 + 2] = pyRound(mixed[k + 2]);
+    rgbaOut[i * 4 + 3] = 255;
+  }
+  return rgbaOut;
+}
+"""
+
+
+def _chord_targets_json() -> str:
+    """The mood colour targets for the mood picture's script (single source: moodart.MOOD_TARGETS)."""
+    from . import moodart
+
+    return json.dumps({
+        name: {"hue": t.hue, "saturation": t.saturation, "value": t.value, "contrast": t.contrast}
+        for name, t in moodart.MOOD_TARGETS.items()
+    })
+
+
+def _chord_mix_enabled() -> bool:
+    """MIX shows the chord picture unless KARAOKE_STAGE_MIX=classic (the old random mosaic)."""
+    import os
+
+    return os.environ.get("KARAOKE_STAGE_MIX", "chord").strip().lower() != "classic"
+
+
 def render_mood_html() -> str:
     """Render a full-screen mood visualizer page with room mic vibe, feeling art, and randomized cover pixels."""
     return r"""<!DOCTYPE html>
@@ -1616,7 +1783,7 @@ def render_mood_html() -> str:
     <div id="canvas-wrap">
       <canvas id="mood-canvas" width="1280" height="720"></canvas>
       <div id="canvas-mode-switch" role="group" aria-label="Visualizer mode">
-        <button type="button" class="cmode-pill" data-mode="mix" onclick="setVisualMode('mix')" title="Blend pixel mosaic + generative rings [M]">MIX</button>
+        <button type="button" class="cmode-pill" data-mode="mix" onclick="setVisualMode('mix')" title="Mood picture: base, rings and the chord's triad [M]">MIX</button>
         <button type="button" class="cmode-pill" data-mode="rings" onclick="setVisualMode('rings')" title="Generative mood rings &amp; chord wave [M]">RINGS</button>
         <button type="button" class="cmode-pill" data-mode="mosaic" onclick="setVisualMode('mosaic')" title="Classic 64x64 pixel animation [M]">PIXELS</button>
       </div>
@@ -1830,6 +1997,54 @@ def render_mood_html() -> str:
     mosaicBuffer.width = 64;
     mosaicBuffer.height = 64;
     const mosaicCtx = mosaicBuffer.getContext('2d');
+
+    /*__CHORD_MATH__*/
+
+    // --- Chord picture (MIX mode): base image, rings in the mood colour, the chord's triad ---
+    const CHORD_TARGETS = __CHORD_TARGETS__;
+    const CHORD_MIX = __CHORD_MIX__;
+    const CHORD_N = 64;
+    const chordScratch = { rings: new Float64Array(CHORD_N * CHORD_N * 3), mixed: new Float64Array(CHORD_N * CHORD_N * 3) };
+    const chordRgba = new Uint8ClampedArray(CHORD_N * CHORD_N * 4);
+    const chordCanvas = document.createElement('canvas');
+    chordCanvas.width = CHORD_N;
+    chordCanvas.height = CHORD_N;
+    const chordCanvasCtx = chordCanvas.getContext('2d');
+    const chordImage = chordCanvasCtx.createImageData(CHORD_N, CHORD_N);
+    // The chord on stage now and when it began. No chord clears the triad; a paused stage freezes the clock.
+    let chordFix = { has: false, root: 0, intervals: [], since0: 0, recv: 0, mapsKey: '', maps: [] };
+    function noteChordState(st) {
+      if (!st) return;
+      if (!st.chord) { chordFix.has = false; return; }
+      chordFix.has = true;
+      chordFix.root = Number(st.chord_root) || 0;
+      chordFix.intervals = Array.isArray(st.chord_intervals) ? st.chord_intervals : [];
+      chordFix.since0 = Number(st.chord_since) || 0;
+      chordFix.recv = Date.now() / 1000;
+    }
+    function chordSinceNow() {
+      if (!chordFix.has) return null;
+      const playing = !currentState || currentState.status === 'Playing' || Boolean(currentState.is_playing);
+      return chordFix.since0 + (playing ? Date.now() / 1000 - chordFix.recv : 0);
+    }
+    function chordFrameFor(ctx, w, h, energy) {
+      const target = CHORD_TARGETS[currentFeeling] || CHORD_TARGETS[currentMood] || CHORD_TARGETS.neutral;
+      const root = chordFix.has ? chordFix.root : 0;
+      const intervals = chordFix.has ? chordFix.intervals : [];
+      const key = root + ':' + intervals.join(',');
+      if (key !== chordFix.mapsKey) {
+        chordFix.mapsKey = key;
+        chordFix.maps = intervals.length ? toneMaps(root, intervals, CHORD_N) : [];
+      }
+      const base = feelingLoaded ? feelingCtx.getImageData(0, 0, CHORD_N, CHORD_N).data : null;
+      renderChordFrame(target, root, intervals, chordFix.maps, chordSinceNow(), energy, CHORD_N, base, chordScratch, chordRgba);
+      chordImage.data.set(chordRgba);
+      chordCanvasCtx.putImageData(chordImage, 0, 0);
+      const side = Math.min(w, h);
+      ctx.clearRect(0, 0, w, h);
+      ctx.imageSmoothingEnabled = false;
+      ctx.drawImage(chordCanvas, (w - side) / 2, (h - side) / 2, side, side);
+    }
 
     function syncCanvasGeometry() {
       if (!moodCanvas) return;
@@ -2807,6 +3022,7 @@ def render_mood_html() -> str:
       try {
         const data = JSON.parse(event.data);
         currentState = data;
+        noteChordState(data);
         lastEventTime = performance.now();
         renderChord(data);
 
@@ -3017,6 +3233,11 @@ def render_mood_html() -> str:
       const glowScale = 1.0 + soundPower * 0.25;
       ambientGlow.style.transform = `scale(${glowScale})`;
 
+      if (visualMode === 'mix' && CHORD_MIX) {
+        chordFrameFor(moodCanvasCtx, moodCanvas.width, moodCanvas.height, songEnergy);
+        return;
+      }
+
       if (visualMode === 'mosaic' || visualMode === 'mix') {
         updateMosaicBuffer(beatPulse, soundPower);
       }
@@ -3043,6 +3264,7 @@ def render_mood_html() -> str:
       .then(data => {
         if (data && !currentState) {
           currentState = data;
+          noteChordState(data);
           lastEventTime = performance.now();
           renderChord(data);
           currentMood = (data.mood || 'neutral').toLowerCase();
@@ -3057,5 +3279,5 @@ def render_mood_html() -> str:
     loadCoverImage(currentFeeling, '');
   </script>
 </body>
-</html>"""
+</html>""".replace("/*__CHORD_MATH__*/", _CHORD_MATH_JS).replace("__CHORD_TARGETS__", _chord_targets_json()).replace("__CHORD_MIX__", "true" if _chord_mix_enabled() else "false")
 
