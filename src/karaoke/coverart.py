@@ -131,11 +131,12 @@ def duration(path: Path, *, timeout: float = 5.0) -> Optional[float]:
 
 
 def sample(path: Path, cols: int, rows: int, *, seek: float = 0.0,
-           timeout: float = 5.0) -> Optional[list[list[tuple[int, int, int]]]]:
+           timeout: float = 5.0, square: bool = False) -> Optional[list[list[tuple[int, int, int]]]]:
     """Decode and downscale an image (or one video frame) to RGB cells.
 
     ``seek`` picks a moment inside a video rather than its first frame, which
-    for a music video is usually a title card or black.
+    for a music video is usually a title card or black. ``square`` crops the
+    centre square first, so a 16:9 frame is not squeezed into a square grid.
 
     Returns rows of (r, g, b), or None if ffmpeg cannot read the source.
     """
@@ -145,12 +146,15 @@ def sample(path: Path, cols: int, rows: int, *, seek: float = 0.0,
     # difference between roughly a tenth of a second and several seconds on a
     # long video, which matters when several frames are sampled per track.
     seek_args = ["-ss", f"{max(0.0, seek):.3f}"] if seek > 0 else []
+    scale = f"scale={cols}:{rows}"
+    # The commas inside min() must be escaped, or ffmpeg reads them as filter separators.
+    vf = f"crop=min(iw\\,ih):min(iw\\,ih),{scale}" if square else scale
     try:
         proc = subprocess.run(
             ["ffmpeg", "-v", "error", *seek_args, "-i", str(path),
              # -frames:v 1 makes this work on a video file too.
              "-frames:v", "1",
-             "-vf", f"scale={cols}:{rows}",
+             "-vf", vf,
              "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
             capture_output=True, timeout=timeout,
         )

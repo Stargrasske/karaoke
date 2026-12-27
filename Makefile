@@ -472,6 +472,7 @@ systemd-install: ## Install/refresh the karaoke systemd --user units (symlinks t
 	ln -sf $(CURDIR)/deploy/systemd/karaoke-dashboard.service $(HOME)/.config/systemd/user/
 	ln -sf $(CURDIR)/deploy/systemd/karaoke-radio.service $(HOME)/.config/systemd/user/
 	ln -sf $(CURDIR)/deploy/systemd/karaoke-queue-follow.service $(HOME)/.config/systemd/user/
+	ln -sf $(CURDIR)/deploy/systemd/karaoke-moodpic.service $(HOME)/.config/systemd/user/
 	# karaoke.target Wants this, so a missing symlink makes the target fail to
 	# pull it in. It was linked by hand on the live host and absent here.
 	ln -sf $(CURDIR)/deploy/systemd/karaoke-obot-tunnel.service $(HOME)/.config/systemd/user/
