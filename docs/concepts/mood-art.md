@@ -124,15 +124,9 @@ The stage state now gives `chord_since` (seconds the chord has sounded, from the
 
 ### Samples
 
-Contact sheet, 0 to 5.5 s, one frame every half second:
+Two contact sheets with time labels: `docs/concepts/mood-art-reference/sheet-0-6s.jpg` (0 to 5.5 s, one frame every half second) and `sheet-4-60s.jpg` (4 to 60 s, one frame every 4 seconds).
 
-![Contact sheet, 0 to 5.5 seconds](mood-art-reference/sheet-0-6s.jpg)
-
-Contact sheet, 4 to 60 s, one frame every 4 seconds:
-
-![Contact sheet, 4 to 60 seconds](mood-art-reference/sheet-4-60s.jpg)
-
-All 103 usable frames are in `docs/concepts/mood-art-reference/frames/`, named by time (for example `t036.000s.jpg`). They run eight a second from 0.25 to 5.875 s, then one a second from 6 to 62 s. The two black frames at 0 and 0.125 s are left out. The folder is gitignored, so the frames and sheets exist on this machine only.
+All 103 usable frames are in `docs/concepts/mood-art-reference/frames/`, named by time (for example `t036.000s.jpg`). They run eight a second from 0.25 to 5.875 s, then one a second from 6 to 62 s. The two black frames at 0 and 0.125 s are left out. The folder is gitignored, so none of these files are in the repository.
 
 What they show:
 
