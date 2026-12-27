@@ -229,3 +229,10 @@ def test_lyric_quote_is_the_last_timed_line_before_the_turn():
     assert q == {"line": "First line of song", "at": "0:10", "source": "synced lyrics"}
     q2 = pa.lyric_quote(1, Conn(), at_s=110.0)
     assert q2["line"] == "Harmlessly passing in the grass" and q2["at"] == "1:40"
+
+
+def test_write_up_notice_says_ai_generated_local_small_models_and_links_the_doc():
+    n = pa._notice({"description": "qwen3:4b-instruct", "tagline": "gemma3:1b"})
+    assert n.startswith("AI-generated.")
+    assert "local karaoke graph" in n and "qwen3:4b-instruct" in n and "gemma3:1b" in n
+    assert pa.NOTICE_URL in n and "Review before publishing" in n

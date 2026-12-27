@@ -576,10 +576,24 @@ def lyric_quote(track_id: Any, conn: Any, at_s: Optional[float] = None) -> Optio
     return {"line": plain[0], "at": None, "source": "lyrics"} if plain else None
 
 
+NOTICE_URL = "https://github.com/violetina/karaoke/blob/main/docs/concepts/playlist-analysis.md"
+
+
+def _notice(models: dict[str, str]) -> str:
+    return ("AI-generated. Every figure and claim is computed from the local karaoke graph; "
+            "the description and tagline are written by small local models "
+            f"({models['description']}, {models['tagline']}). Review before publishing. "
+            f"More: {NOTICE_URL}")
+
+
 def analyse(playlist_id: str, conn: Any = None, with_llm: bool = True,
             model: str = WRITE_UP_MODEL, tagline_model: str = TAGLINE_MODEL,
-            url: Optional[str] = None) -> dict[str, Any]:
-    """Facts for one saved playlist, and an AI write-up when ``with_llm``."""
+            url: Optional[str] = None, variant: str = "claims") -> dict[str, Any]:
+    """Facts for one saved playlist, and an AI write-up when ``with_llm``.
+
+    The write-up is labelled AI-generated with the models that wrote it and a link to the
+    concept page; the figures are computed from the local karaoke graph, not by a model.
+    """
     from . import localcache
 
     own = conn is None
@@ -598,15 +612,18 @@ def analyse(playlist_id: str, conn: Any = None, with_llm: bool = True,
         if own:
             c.close()
     if with_llm and tracks:
-        desc = describe(result["facts"], model=model, url=url)
+        desc = describe(result["facts"], model=model, url=url, variant=variant)
         tag = tagline(name or playlist_id, model=tagline_model, url=url)
         if desc or tag.get("tagline"):
+            models = {"tagline": tagline_model, "description": model}
             result["write_up"] = {
                 "tagline": tag.get("tagline", ""),
                 "description": desc.get("description", ""),
                 "arc": desc.get("arc", ""),
-                "models": {"tagline": tagline_model, "description": model},
+                "variant": variant,
+                "models": models,
                 "ai_generated": True,
+                "notice": _notice(models),
             }
     return result
 
@@ -615,11 +632,13 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("playlist_id")
     parser.add_argument("--no-llm", action="store_true", help="facts only, no Ollama call")
-    parser.add_argument("--model", default=WRITE_UP_MODEL, help="model for the facts write-up")
+    parser.add_argument("--model", default=WRITE_UP_MODEL, help="model for the description")
     parser.add_argument("--tagline-model", default=TAGLINE_MODEL, help="model for the tagline")
+    parser.add_argument("--variant", choices=["claims", "facts"], default="claims",
+                        help="claims: computed claim lines (default); facts: the older JSON prompt")
     args = parser.parse_args(argv)
     res = analyse(args.playlist_id, with_llm=not args.no_llm, model=args.model,
-                  tagline_model=args.tagline_model)
+                  tagline_model=args.tagline_model, variant=args.variant)
     print(json.dumps(res, indent=2, ensure_ascii=False))
     return 0
 
