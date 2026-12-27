@@ -236,3 +236,19 @@ def test_write_up_notice_says_ai_generated_local_small_models_and_links_the_doc(
     assert n.startswith("AI-generated.")
     assert "local karaoke graph" in n and "qwen3:4b-instruct" in n and "gemma3:1b" in n
     assert pa.NOTICE_URL in n and "Review before publishing" in n
+
+
+def test_lyric_quote_strips_word_timestamps_from_enhanced_lrc():
+    class Row(dict):
+        pass
+
+    class Conn:
+        def execute(self, *a, **k):
+            class Cur:
+                def fetchone(self_inner):
+                    return Row(synced_lyrics="[00:50.00] <00:50.44>This <00:50.60>is <00:50.76>broken <00:51.24>quiet\n",
+                               plain_lyrics=None)
+            return Cur()
+
+    q = pa.lyric_quote(1, Conn(), at_s=60.0)
+    assert q["line"] == "This is broken quiet" and "<" not in q["line"] and q["at"] == "0:50"

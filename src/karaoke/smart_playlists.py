@@ -1304,7 +1304,10 @@ def publish_write_up(rule: Rule, ytid: str, yt, conn, created: bool = False) -> 
     if not text:
         return "skipped"
     info = yt.get_playlist(ytid, limit=1) or {}
-    if (info.get("description") or "") == text:
+    # YouTube refuses < and > in descriptions (HTTP 400). Lyric lines can carry them.
+    text = text.replace("<", "").replace(">", "")
+    # YouTube normalizes whitespace in stored descriptions; compare the words, not the bytes.
+    if " ".join((info.get("description") or "").split()) == " ".join(text.split()):
         return "unchanged"
     yt.set_playlist_description(ytid, text)
     return "updated"

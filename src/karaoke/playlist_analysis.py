@@ -567,8 +567,11 @@ def lyric_quote(track_id: Any, conn: Any, at_s: Optional[float] = None) -> Optio
         timed = []
         for line in row["synced_lyrics"].splitlines():
             m = re.match(r"^\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)$", line.strip())
-            if m and len(m.group(3).split()) >= 3:
-                timed.append((int(m.group(1)) * 60 + float(m.group(2)), m.group(3).strip()))
+            if m:
+                # Enhanced LRC carries word tags (<26:37.44>This); the quote is plain text.
+                text = " ".join(re.sub(r"<\d+:\d+(?:\.\d+)?>", "", m.group(3)).split())
+                if len(text.split()) >= 3:
+                    timed.append((int(m.group(1)) * 60 + float(m.group(2)), text))
         if timed:
             before = [x for x in timed if at_s is not None and x[0] <= at_s]
             t, text = before[-1] if before else timed[0]
