@@ -1254,9 +1254,11 @@ def refresh(*, push: bool = False, only: Optional[list[str]] = None,
                        "first": [f"{r['artist']} - {r['title']}" for r in rows[:3]]}
             if not dry_run and rows:
                 url = ""
+                created = False
                 if push:
                     try:
                         pid0 = existing.get(rule.name.strip().lower())
+                        created = pid0 is None
                         items = localcache.get_yt_playlist_items(pid0, conn=c) if pid0 else {}
                         ytid = push_ytmusic(rule, rows, yt, existing, items=items)
                         localcache.save_yt_playlist_items(ytid, items, conn=c)
@@ -1267,11 +1269,97 @@ def refresh(*, push: bool = False, only: Optional[list[str]] = None,
                                     rule.name, exc)
                         summary["ytmusic_error"] = str(exc)
                 summary["playlist_id"] = save_local(rule, rows, c, url=url)
+                if push and summary.get("ytmusic"):
+                    # After save_local: the write-up is computed from the saved tracks.
+                    try:
+                        summary["write_up"] = publish_write_up(
+                            rule, summary["ytmusic"], yt, c, created=created)
+                    except Exception as exc:
+                        log.warning("smart playlists: write-up not published for %s: %s",
+                                    rule.name, exc)
+                        summary["write_up_error"] = str(exc)
             out.append(summary)
     finally:
         if own:
             c.close()
     return out
+
+
+PREVIEW_PATH = os.path.expanduser("~/.cache/karaoke/playlist_descriptions_preview.json")
+
+
+def publish_write_up(rule: Rule, ytid: str, yt, conn, created: bool = False) -> str:
+    """Set the YouTube description of a synced list to its AI write-up (see playlist_text).
+
+    ``created``: the list was just recreated, so its cached write-up is dropped and written
+    again. Returns "updated", "unchanged" or "skipped" (no write-up: the rule line stays).
+    """
+    from . import localcache
+    from .playlist_analysis import playlist_text
+
+    pid = slug(rule.name)
+    if created:
+        localcache.delete_write_up(pid, conn=conn)
+    text = playlist_text(pid, conn, rule.description)
+    if not text:
+        return "skipped"
+    info = yt.get_playlist(ytid, limit=1) or {}
+    if (info.get("description") or "") == text:
+        return "unchanged"
+    yt.set_playlist_description(ytid, text)
+    return "updated"
+
+
+def publish_descriptions(*, publish: bool = False, only: Optional[list[str]] = None,
+                         yt=None, conn=None) -> list[dict[str, Any]]:
+    """Write the AI descriptions of all rules (cached), and optionally publish them.
+
+    Without ``publish`` nothing is sent to YouTube: the texts go to the preview file so they
+    can be read first. With ``publish`` each synced list gets its description replaced.
+    """
+    import json
+
+    from . import localcache
+
+    own = conn is None
+    c = conn or localcache.connect()
+    wanted = {n.strip().lower() for n in only} if only else None
+    existing: dict[str, str] = {}
+    if publish:
+        from .ytmusic_client import YTMusicClient
+
+        yt = yt or YTMusicClient()
+        existing = {str(p.get("title", "")).strip().lower(): p["playlistId"]
+                    for p in yt.get_library_playlists(limit=500) if p.get("playlistId")}
+    out: list[dict[str, Any]] = []
+    try:
+        from .playlist_analysis import playlist_text
+
+        for rule in RULES:
+            if wanted and rule.name.lower() not in wanted:
+                continue
+            text = playlist_text(slug(rule.name), c, rule.description)
+            ytid = existing.get(rule.name.strip().lower())
+            entry: dict[str, Any] = {"name": rule.name, "ytmusic": ytid or "", "chars": len(text),
+                                     "text": text, "status": "preview", "note": ""}
+            if not text:
+                entry.update(status="skipped", note="no write-up (no tracks or Ollama down)")
+            elif publish:
+                if not ytid:
+                    entry.update(status="no-yt-list", note="no YouTube list with this title")
+                else:
+                    try:
+                        entry["status"] = publish_write_up(rule, ytid, yt, c)
+                    except Exception as exc:
+                        entry.update(status="failed", note=str(exc)[:120])
+            out.append(entry)
+    finally:
+        if own:
+            c.close()
+    os.makedirs(os.path.dirname(PREVIEW_PATH), exist_ok=True)
+    with open(PREVIEW_PATH, "w", encoding="utf-8") as fh:
+        json.dump(out, fh, indent=1, ensure_ascii=False)
+    return [{k: v for k, v in e.items() if k != "text"} for e in out]
 
 
 def main(argv: Optional[list[str]] = None) -> int:
@@ -1281,10 +1369,18 @@ def main(argv: Optional[list[str]] = None) -> int:
     ap.add_argument("--only", action="append", help="rebuild just this playlist (repeatable)")
     ap.add_argument("--dry-run", action="store_true", help="show what would be built")
     ap.add_argument("--list", action="store_true", help="list the rules and exit")
+    ap.add_argument("--write-ups", action="store_true",
+                    help="write the AI descriptions, save a preview JSON, publish nothing")
+    ap.add_argument("--publish-descriptions", action="store_true",
+                    help="publish the AI descriptions from the cache to YouTube (after review)")
     args = ap.parse_args(argv)
     if args.list:
         for rule in RULES:
             print(f"{rule.name:32} {rule.description}")
+        return 0
+    if args.write_ups or args.publish_descriptions:
+        for s in publish_descriptions(publish=args.publish_descriptions, only=args.only):
+            print(f"{s['name']:32} {s['status']:12} {s['chars']:>5} chars  {s['note']}")
         return 0
     for s in refresh(push=args.push, only=args.only, dry_run=args.dry_run):
         yt = f"  yt:{s['ytmusic']}" if s.get("ytmusic") else (

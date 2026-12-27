@@ -294,6 +294,18 @@ class YTMusicClient:
             # ytmusicapi reports a refused edit as a status string, not an exception.
             raise YTMusicError(f"YouTube Music refused the privacy change of {playlist_id}: {status}")
 
+    def set_playlist_description(self, playlist_id: str, description: str) -> None:
+        """Replace a playlist's description. Public text: the caller decides what goes in."""
+        self.require_auth()
+        try:
+            res = self.api.edit_playlist(playlist_id, description=description)
+        except Exception as exc:
+            log.error("Failed to set description of playlist %s: %s", playlist_id, exc)
+            raise YTMusicError(f"Failed to set playlist description: {exc}") from exc
+        status = res.get("status") if isinstance(res, dict) else res
+        if status != "STATUS_SUCCEEDED":
+            raise YTMusicError(f"YouTube Music refused the description of {playlist_id}: {status}")
+
     def create_playlist(
         self,
         title: str,

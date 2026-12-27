@@ -34,6 +34,7 @@ DECADE_WORDS = {"1950s": "fifties", "1960s": "sixties", "1970s": "seventies", "1
                 "1990s": "nineties", "2000s": "two-thousands", "2010s": "twenty-tens",
                 "2020s": "twenty-twenties"}
 ARC_THRESHOLD = {"bpm": 8.0, "energy": 0.05}  # change needed between the thirds to call an arc
+WRITE_UP_VERSION = 1  # bump when the write-up text rules change, so cached texts are redone
 # A guest credit in a title or artist string: "feat. X", "ft X", "featuring X".
 FEATURING = re.compile(r"\b(?:feat|ft|featuring)\.?\s+([^()\[\]\-/]+)", re.IGNORECASE)
 SORT_MIN_RHO = 0.5  # rank correlation with position needed to call a playlist sorted
@@ -626,6 +627,49 @@ def analyse(playlist_id: str, conn: Any = None, with_llm: bool = True,
                 "notice": _notice(models),
             }
     return result
+
+
+def playlist_text(playlist_id: str, conn: Any, rule_description: str = "") -> str:
+    """The text published as a playlist's YouTube description: the rule line, then the AI
+    write-up with its notice and the computed spotlight. Cached against the track list, so
+    it is rewritten only when the tracks, the rule line or the models change, or when the
+    playlist is recreated (smart_playlists deletes the cache entry then).
+
+    Returns "" when the write-up cannot be made (Ollama down): the caller then keeps the
+    rule line alone rather than publishing without the AI label.
+    """
+    import hashlib
+
+    from . import localcache
+
+    name, tracks = load_tracks(playlist_id, conn)
+    models = {"tagline": TAGLINE_MODEL, "description": WRITE_UP_MODEL}
+    key = hashlib.sha256(json.dumps(
+        [WRITE_UP_VERSION, name, rule_description, models,
+         [t.get("track_id") for t in tracks]]).encode("utf-8")).hexdigest()
+    cached = localcache.get_write_up(playlist_id, conn=conn)
+    if cached and cached["content_hash"] == key:
+        return cached["text"]
+    w = analyse(playlist_id, conn=conn, with_llm=True).get("write_up") or {}
+    if not w.get("description"):
+        return ""
+    ai = [w["tagline"]] if w.get("tagline") else []
+    ai.append(w["description"])
+    spot = ((facts(tracks, name=name).get("journeys") or {}).get("journey") or None)
+    if spot:
+        at = (spot.get("largest_swing") or {}).get("at_s")
+        q = lyric_quote(spot["track_id"], conn, at) if spot.get("track_id") is not None else None
+        line = ""
+        if q:
+            when = f" at {q['at']}" if q.get("at") else ""
+            line = f' Lyric{when}: "{q["line"]}"'
+        ai.append(f"Spotlight: {spot['sentence']}{line}")
+    parts = [rule_description.strip()] if rule_description.strip() else []
+    parts.append("\n".join(ai))
+    parts.append(w["notice"])
+    text = "\n\n".join(parts)
+    localcache.save_write_up(playlist_id, key, text, conn=conn)
+    return text
 
 
 def main(argv: Optional[list[str]] = None) -> int:

@@ -599,3 +599,48 @@ def test_hot_artists_and_friends_selection():
         assert 102 in ids
         assert ids.index(101) < ids.index(102)
 
+
+
+class _FakeYT:
+    def __init__(self, description):
+        self.description = description
+        self.set_calls = []
+
+    def get_playlist(self, playlist_id, limit=100):
+        return {"description": self.description, "tracks": []}
+
+    def set_playlist_description(self, playlist_id, description):
+        self.set_calls.append((playlist_id, description))
+        self.description = description
+
+
+def _rule_for_publish():
+    return sp.Rule(name="Decade: 1970s", description="Songs from 1970s.", select=lambda c, o: [])
+
+
+def test_publish_write_up_writes_a_changed_description_and_skips_an_equal_one(monkeypatch):
+    rule = _rule_for_publish()
+    monkeypatch.setattr("karaoke.playlist_analysis.playlist_text", lambda *a, **k: "NEW TEXT")
+    yt = _FakeYT(description="old")
+    assert sp.publish_write_up(rule, "PL1", yt, conn=None) == "updated"
+    assert yt.set_calls == [("PL1", "NEW TEXT")]
+    assert sp.publish_write_up(rule, "PL1", yt, conn=None) == "unchanged"
+    assert len(yt.set_calls) == 1
+
+
+def test_publish_write_up_skips_when_there_is_no_ai_text(monkeypatch):
+    monkeypatch.setattr("karaoke.playlist_analysis.playlist_text", lambda *a, **k: "")
+    yt = _FakeYT(description="rule line")
+    assert sp.publish_write_up(_rule_for_publish(), "PL1", yt, conn=None) == "skipped"
+    assert yt.set_calls == []  # the rule line is left alone, never published without the label
+
+
+def test_recreated_playlist_drops_its_cached_write_up(monkeypatch):
+    from karaoke import localcache
+
+    dropped = []
+    monkeypatch.setattr(localcache, "delete_write_up", lambda pid, conn=None: dropped.append(pid))
+    monkeypatch.setattr("karaoke.playlist_analysis.playlist_text", lambda *a, **k: "T")
+    yt = _FakeYT(description="x")
+    sp.publish_write_up(_rule_for_publish(), "PL2", yt, conn=None, created=True)
+    assert dropped == [sp.slug("Decade: 1970s")]

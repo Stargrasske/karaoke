@@ -2674,6 +2674,68 @@ def save_playlist(
             c.close()
 
 
+def ensure_write_up_schema(conn: Connection) -> None:
+    """Cached AI write-up per smart playlist, keyed by the track list it was written from."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS playlist_write_ups (
+            playlist_id  TEXT PRIMARY KEY,
+            content_hash TEXT NOT NULL,
+            text         TEXT NOT NULL,
+            updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+        """
+    )
+
+
+def get_write_up(playlist_id: str, conn: Optional[Connection] = None) -> Optional[dict[str, str]]:
+    """The cached write-up of a playlist: {'content_hash', 'text'}, or None."""
+    own = conn is None
+    c = conn or connect()
+    try:
+        ensure_write_up_schema(c)
+        row = c.execute("SELECT content_hash, text FROM playlist_write_ups WHERE playlist_id = %s",
+                        (playlist_id,)).fetchone()
+        c.commit()
+        return dict(row) if row else None
+    finally:
+        if own:
+            c.close()
+
+
+def save_write_up(playlist_id: str, content_hash: str, text: str,
+                  conn: Optional[Connection] = None) -> None:
+    own = conn is None
+    c = conn or connect()
+    try:
+        ensure_write_up_schema(c)
+        c.execute(
+            """
+            INSERT INTO playlist_write_ups (playlist_id, content_hash, text, updated_at)
+            VALUES (%s, %s, %s, now())
+            ON CONFLICT (playlist_id) DO UPDATE SET content_hash = EXCLUDED.content_hash,
+                text = EXCLUDED.text, updated_at = now()
+            """,
+            (playlist_id, content_hash, text),
+        )
+        c.commit()
+    finally:
+        if own:
+            c.close()
+
+
+def delete_write_up(playlist_id: str, conn: Optional[Connection] = None) -> None:
+    own = conn is None
+    c = conn or connect()
+    try:
+        ensure_write_up_schema(c)
+        c.execute("DELETE FROM playlist_write_ups WHERE playlist_id = %s", (playlist_id,))
+        c.commit()
+    finally:
+        if own:
+            c.close()
+
+
 def ensure_yt_playlist_items_schema(conn: Connection) -> None:
     """Table of the YouTube Music items a smart playlist sync added (see smart_playlists)."""
     conn.execute(
