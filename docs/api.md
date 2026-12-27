@@ -189,13 +189,13 @@ This reference is generated from Python docstrings with `mkdocstrings`.
 
 ## Mood Pictures: HTTP and Tools
 
-Two services serve mood pictures. The stage (`:8765`, `karaoke-ctrl-api`) keeps its original endpoints, and its feeling image reads the scene folder only. Its MIX mode is drawn by the page from the stage stream. `KARAOKE_STAGE_MIX=classic` in the service environment restores the old mosaic. The preview (`:8770`, `karaoke-moodpic`) is the new API. It listens on 127.0.0.1 only and has no auth, like the other control APIs. The design and known issues are in [concepts/mood-art.md](concepts/mood-art.md).
+Two services serve mood pictures. The stage (`:8765`, `karaoke-ctrl-api`) keeps its original endpoints, and its feeling image reads the scene folder only. Its PIXELS mode is drawn by the page from the stage state's chord fields. `KARAOKE_STAGE_PIXELS=classic` in the service environment restores the old 64-cell pixels. The preview (`:8770`, `karaoke-moodpic`) is the new API. It listens on 127.0.0.1 only and has no auth, like the other control APIs. The design and known issues are in [concepts/mood-art.md](concepts/mood-art.md).
 
 | Service | Call | Returns |
 |---|---|---|
 | `:8765` | `GET /api/mood-feeling-image?mood=<mood>` | a scene from the mood folder, at random (unchanged) |
 | `:8765` | `GET /api/mood-cover-image?mood=<mood>` | a cached cover, scored by colour (unchanged) |
-| `:8765` | `GET /api/stage/state`, `GET /api/stage/stream` (SSE) | the stage's state. Chord fields: `chord`, `chord_roman`, `next_chord`, `next_chord_in`, `chord_since` (seconds the chord has sounded, from the chord timeline), `chord_root` (pitch class, 0 = C), `chord_intervals` (semitones above the root). MIX draws from these |
+| `:8765` | `GET /api/stage/state`, `GET /api/stage/stream` (SSE) | the stage's state. Chord fields: `chord`, `chord_roman`, `next_chord`, `next_chord_in`, `chord_since` (seconds the chord has sounded, from the chord timeline), `chord_root` (pitch class, 0 = C), `chord_intervals` (semitones above the root). PIXELS draws from these |
 | `:8765` | `GET /api/mood-still`, `/api/mood-art`, `/api/mood-pixels` | unchanged |
 | `:8770` | `GET /api/mood-image?mood=<mood>&chord=<name>&since=<seconds>&mode=mix&base=any&seed=0&energy=0.5&cells=64&px=512` | the picture as PNG. Parameters below |
 | `:8770` | `GET /api/live` | the song on stage: `chord`, `chord_roman`, `next_chord`, `next_chord_in`, `since` (seconds the chord has sounded, measured by the preview), `mood_feeling`, `energy`, `seed`, `position_s`, `fetched_at`. Cached for 2.5 s. `live: false` when the stage does not answer |
