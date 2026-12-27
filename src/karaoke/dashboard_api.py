@@ -357,7 +357,6 @@ async def proxy_mood_cover_image(mood: str = "neutral", art_url: Optional[str] =
 
 
 _OS_STATUSES = ("green", "yellow", "red")
-_os_state: dict = {"last": None}
 
 
 def opensearch_status_from(payload: Any) -> str:
@@ -366,15 +365,25 @@ def opensearch_status_from(payload: Any) -> str:
     return status if status in _OS_STATUSES else "unknown"
 
 
-def _note_opensearch_state(state: str, detail: str = "") -> None:
-    """Log an OpenSearch state change once, not on every 2-second health poll."""
-    if state == _os_state["last"]:
+_probe_last: dict[str, str] = {}
+
+
+def _note_state(name: str, state: str, detail: str = "") -> None:
+    """Log a service's state change once, not on every 2-second health poll.
+
+    ``state`` is green, yellow, up (healthy) or anything else (a problem, logged as a warning).
+    """
+    if state == _probe_last.get(name):
         return
-    _os_state["last"] = state
-    if state in ("green", "yellow"):
-        _log.info("health: OpenSearch is %s%s", state, f" ({detail})" if detail else "")
+    _probe_last[name] = state
+    if state in ("green", "yellow", "up"):
+        _log.info(f"health: {name} is {state}" + (f" ({detail})" if detail else ""))
     else:
-        _log.warning("health: OpenSearch is %s: %s", state, detail or "no detail")
+        _log.warning(f"health: {name} is {state}" + (f": {detail}" if detail else ""))
+
+
+def _note_opensearch_state(state: str, detail: str = "") -> None:
+    _note_state("OpenSearch", state, detail)
 
 
 @app.get("/api/health")
@@ -403,8 +412,12 @@ async def health_check():
         try:
             r = await client.get(f"{CTRL_API_URL}/api/health")
             results["ctrl_api_8765"] = r.status_code == 200
-        except Exception:
-            pass
+            if results["ctrl_api_8765"]:
+                _note_state("Stage API", "up")
+            else:
+                _note_state("Stage API", "unreachable", f"HTTP {r.status_code} from {CTRL_API_URL}")
+        except Exception as exc:
+            _note_state("Stage API", "unreachable", f"{type(exc).__name__}: {exc} ({CTRL_API_URL})")
         try:
             r = await client.get(f"{MCP_API_URL}/")
             results["mcp_api_8888"] = r.status_code == 200

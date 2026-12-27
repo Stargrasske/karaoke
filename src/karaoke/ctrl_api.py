@@ -185,8 +185,12 @@ class WindowRequest(BaseModel):
 
 @app.get("/health")
 @app.get("/api/health")
-def health() -> dict[str, Any]:
-    """Liveness probe reporting whether a desktop session is present."""
+async def health() -> dict[str, Any]:
+    """Liveness probe reporting whether a desktop session is present.
+
+    Async on purpose: it does no blocking work, and as a plain ``def`` it queued behind the
+    blocking image endpoints in FastAPI's shared thread pool, so the dashboard saw it as down.
+    """
     has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
     return {
         "status": "ok",

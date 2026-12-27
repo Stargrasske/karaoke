@@ -13,7 +13,7 @@ def test_cluster_status_is_read_and_unknown_values_are_unknown():
 
 
 def test_a_state_change_is_logged_once_not_every_poll(caplog, monkeypatch):
-    monkeypatch.setitem(da._os_state, "last", None)
+    monkeypatch.setattr(da, "_probe_last", {})
     with caplog.at_level(logging.INFO, logger="karaoke.dashboard_api"):
         da._note_opensearch_state("yellow", "1 replica unplaced")
         da._note_opensearch_state("yellow", "1 replica unplaced")  # same state: no line
