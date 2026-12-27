@@ -167,11 +167,65 @@ def test_claims_variant_sends_claim_lines_and_the_json_schema(monkeypatch):
 
     def fake(model, system, user, url, timeout, fmt=None):
         seen.update(system=system, user=user, fmt=fmt)
-        return '{"description": "ok.", "arc": "flat."}'
+        return '{"description": "ok.", "arc": "model wording, ignored"}'
 
     monkeypatch.setattr(pa, "_ollama_chat", fake)
-    f = {"tracks": 5, "years": {"known": 5, "min": 1970, "max": 1979, "median": 1976}}
+    f = {"tracks": 5, "years": {"known": 5, "min": 1970, "max": 1979, "median": 1976},
+         "arc": "Energy falls, the tempo stays flat."}
     out = pa.describe(f, model="m", variant="claims")
     assert seen["fmt"] == pa.DESCRIBE_SCHEMA
     assert seen["user"] == "\n".join(pa.claims(f))
-    assert out["variant"] == "claims" and out["description"] == "ok." and out["arc"] == "flat."
+    assert "Energy falls, the tempo stays flat." in seen["user"]
+    assert out["variant"] == "claims" and out["description"] == "ok."
+    assert out["arc"] == "Energy falls, the tempo stays flat."  # computed, not the model's wording
+
+
+def test_arc_sentence_says_energy_tempo_and_the_mood_turn():
+    tracks = ([{"mood": "angry"}] * 3) + ([{"mood": "tender"}] * 3) + ([{"mood": "happy"}] * 3)
+    s = pa._arc_sentence({"energy_arc": "falls", "tempo_arc": "flat"}, tracks)
+    assert s == "Energy falls, the tempo stays flat, the dominant mood goes from angry early to happy late."
+    same = [{"mood": "sad"}] * 9
+    assert pa._arc_sentence({"energy_arc": "rises"}, same) == "Energy rises, the dominant mood stays sad."
+    assert pa._arc_sentence({}, []) is None
+
+
+def test_journey_is_a_track_with_several_swings_between_moods():
+    tracks = [
+        {"track_id": 1, "title": "Calm", "artist": "A", "mood": "happy", "mood_summary": {
+            "arc": "happy", "shares": {"happy": 1.0}, "swing_count": 0, "borderline_share": 0.0}},
+        {"track_id": 2, "title": "Sheep", "artist": "B", "mood": "sad", "mood_summary": {
+            "arc": "sad → angry → sad → angry → sad", "shares": {"sad": 0.6, "angry": 0.4},
+            "swing_count": 4, "swings_per_minute": 1.0, "borderline_share": 0.2,
+            "swings": [{"at_s": 100.0, "from": "sad", "to": "angry", "jump": 0.5},
+                       {"at_s": 200.0, "from": "angry", "to": "sad", "jump": 0.9}]}},
+    ]
+    j = pa._journeys(tracks)
+    card = j["journey"]
+    assert card["title"] == "Sheep" and card["position"] == 2 and card["swing_count"] == 4
+    assert card["sentence"] == ("Sheep by B swings between sad and angry, with 4 mood swings "
+                                "(biggest turn at 3:20, angry to sad).")
+    assert j["saddest"]["sentence"] == "Sheep by B is the saddest track, 60% sad."
+    assert "most_borderline" in j and "debatable" in j["most_borderline"]["sentence"]
+
+
+def test_no_mood_timelines_means_no_journey_facts():
+    assert pa._journeys([{"track_id": 1, "title": "x", "artist": "y"}]) is None
+
+
+def test_lyric_quote_is_the_last_timed_line_before_the_turn():
+    class Row(dict):
+        def __getitem__(self, k):
+            return dict.__getitem__(self, k)
+
+    class Conn:
+        def execute(self, *a, **k):
+            class Cur:
+                def fetchone(self_inner):
+                    return Row(synced_lyrics="[00:10.00] First line of song\n[01:40.00] Harmlessly passing in the grass\n[02:30.00] Later line here\n[03:00.00] ",
+                               plain_lyrics=None)
+            return Cur()
+
+    q = pa.lyric_quote(1, Conn(), at_s=50.0)
+    assert q == {"line": "First line of song", "at": "0:10", "source": "synced lyrics"}
+    q2 = pa.lyric_quote(1, Conn(), at_s=110.0)
+    assert q2["line"] == "Harmlessly passing in the grass" and q2["at"] == "1:40"

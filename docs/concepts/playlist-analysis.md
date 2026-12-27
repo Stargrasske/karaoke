@@ -446,6 +446,159 @@ Review: Invented: "classic rock from the 1970s", "ending with a balanced mix", "
 
 Review: Invented: "gradually shifting towards experimental", "culminating in a tender mood". Wrong: "consistent energy" (energy falls). The 50% is a correct restatement of "no single genre reaches half". (number check flags 50%)
 
+## Computed arc and song spotlight (v3, text reviewed)
+
+The arc is no longer written by the model. Code computes it from the tempo and energy series and the dominant mood early vs late, and the model writes only the description. The spotlight is new: song-level movement from each track's mood timeline. Each example below is a template filled from the data, not model text. The lyric line is the last timed line before the track's biggest mood turn.
+
+Examples from the two lists (computed, no model text):
+
+- Decade: 1970s, journey: Sheep by Pink Floyd swings between sad and angry, with 6 mood swings (biggest turn at 1:40, sad to angry). Lyric at 1:42: "Harmlessly passing your time in the grassland away".
+- Decade: 1970s, borderline: Don't Stop 'Til You Get Enough by Michael Jackson sits on the line between two moods for 100% of its length, so its mood label is debatable.
+- Decade: 1970s, saddest: Nature's Way by Spirit is the saddest track, 100% sad.
+- Genre: Progressive Rock, journey: House That I Used To Live In by Frank Zappa - 08 - A Little swings between tender and happy, with 13 mood swings (biggest turn at 13:20, angry to tender). The title is a data problem: the track name has the album number and a fragment in it, to be cleaned.
+- Genre: Progressive Rock, borderline: Prison Sex by TOOL sits on the line between two moods for 100% of its length.
+- Genre: Progressive Rock, saddest: Die Entscheidung by Faust is the saddest track, 100% sad.
+
+Notes on these: a 100% borderline or 100% sad track says the mood classifier has no firm label for it, so the sentence says so. The swing counts come from the mood timeline's thresholds (a mood must hold for three 30-second windows), and they are a measurement, not a verdict on the song.
+
+Benchmark v3: the same two lists, five models, two samples, description only, computed arc. Balanced profile on both runs (v1 and v3), so timings compare. Raw output: `writeup_bench_v3.json` in the scratch folder. Every output read against the claim lines. AI-generated; not for publication without review.
+
+| model | description median, v1 facts (balanced) | v3 claims (balanced) | outputs with a wrong claim (of 4) |
+|---|---|---|---|
+| qwen3:4b-instruct | 50.9 s | 39.4 s (range 25.3 to 57.2) | 0 |
+| llama3.2:3b | 25.2 s | 10.9 s (range 7.0 to 17.0) | 2 |
+| hermes3:3b | 35.1 s | 12.6 s (range 9.2 to 43.3) | 4 |
+| ministral-3:3b | 30.7 s | 16.4 s (range 7.0 to 33.8) | 0 |
+| qwen2.5:3b | 31.2 s | 24.1 s (range 15.6 to 35.4) | 2 |
+
+The number check flagged four outputs. Two were real errors (75% and 2006 from hermes3:3b), two were correct figures it did not recognise (2.1 billion and 50%). The wrong claims above are not numbers ("majority", "top three tracks", who is the top artist), so the check cannot see them; those were found by reading.
+
+Reading the outputs: with the arc now fixed in code, the models' descriptions stay close to the claim list. qwen3:4b-instruct reads closest to a note; the others mostly re-list the claims. The arc errors from v2 are gone (all 20 outputs state the computed arc).
+
+#### Decade: 1970s
+
+**qwen3:4b-instruct, sample 1.** Time: 26.5 s.
+
+> The playlist has 99 tracks. Years run from 1970 to 1979, median 1976. A majority (100%) of tracks are from the 1970s. Median tempo 123 BPM; 10th to 90th percentile 92 to 152 BPM. Energy falls, the tempo stays flat, the dominant mood goes from angry early to happy late. The order does not follow year, tempo or energy. Top tags: progressive rock 12%, rock 11%, hard rock 8%. No single genre reaches half the tracks. Mood: happy 37%, angry  34%. 85 different artists. The top count is 2 tracks, shared by Michael Jackson, Bee Gees, Frank Zappa, Pink Floyd and Kiss. The most-viewed track is Bohemian Rhapsody by Queen, 2,129,048,516 views of its YouTube video. Summed video views of its tracks are highest for Queen, 2,129,048,516.
+
+Review: Clean. Long: reads close to the claim list. Arc right.
+
+**qwen3:4b-instruct, sample 2.** Time: 25.3 s.
+
+> The playlist has 99 tracks. Years run from 1970 to 1979, median 1976. A majority (100%) of tracks are from the 1970s. Median tempo 123 BPM; 10th to 90th percentile 92 to 152 BPM. Energy falls, the tempo stays flat, the dominant mood goes from angry early to happy late. The order does not follow year, tempo or energy. Top tags: progressive rock 12%, rock 11%, hard rock 8%. No single genre reaches half the tracks. Mood: happy 37%, angry  34%. 85 different artists. The top count is 2 tracks, shared by Michael Jackson, Bee Gees, Frank Zappa, Pink Floyd and Kiss. The most-viewed track is Bohemian Rhapsody by Queen, 2,129,048,516 views of its YouTube video. Summed video views of its tracks are highest for Queen, 2,129,048,516.
+
+Review: Clean. Arc right.
+
+**llama3.2:3b, sample 1.** Time: 9.0 s.
+
+> The playlist has 99 tracks. The median tempo is 123 BPM. The most-viewed track is Bohemian Rhapsody by Queen with 2,129,048,516 YouTube views.
+
+Review: Clean but thin: no genre, no mood.
+
+**llama3.2:3b, sample 2.** Time: 7.0 s.
+
+> The playlist features 99 tracks, with 100% from the 1970s, and a median tempo of 123 BPM. The mood shifts from angry to happy, with 37% happy and 34% angry. The top artists include 85 different artists, with Queen's Bohemian Rhapsody having the most views, 2,129,048,516, and sharing the top spot with 2 tracks.
+
+Review: Wrong: "the top artists include 85 different artists" and "sharing the top spot with 2 tracks" garble two claims.
+
+**hermes3:3b, sample 1.** Time: 9.2 s.
+
+> The karaoke playlist contains 99 tracks entirely from the 1970s decade, with a median year of 1976. A majority of these tracks feature a mood that shifts from angry early to happy late, with a flat tempo ranging from 92 to 152 BPM.
+
+Review: Wrong: "a majority of these tracks feature a mood that shifts" (no mood is a majority).
+
+**hermes3:3b, sample 2.** Time: 10.6 s.
+
+> The karaoke playlist contains 99 tracks entirely from the 1970s decade, with a median year of 1976. A majority of these tracks feature a happy mood (37%) and an angry temper (34%), with a tempo ranging from 92 to 152 BPM. The tracks are ordered without following the year, tempo or energy, with a top tag distribution of progressive rock (12%), rock (11%), and hard rock (8%). The playlist's most-viewed YouTube video is for 'Bohemian Rhapsody' by Queen, with 2,129,048,516 views, with Queen being the artist with the highest viewed tracks overall.
+
+Review: Wrong: "a majority of these tracks feature a happy mood (37%) and an angry temper (34%)".
+
+**ministral-3:3b, sample 1.** Time: 11.9 s.
+
+> This playlist features 99 tracks spanning the 1970s with a median year of 1976. The songs range from 92 to 152 BPM, with no strict order by year, tempo, or energy, and the mood shifts from angry to happy across the selection.
+
+Review: Clean, thin.
+
+**ministral-3:3b, sample 2.** Time: 7.0 s.
+
+> This playlist includes **99 tracks** spanning **1970 to 1979**, with a **median year of 1976**. The tracks are **100%** from the **1970s**, though the order does not follow year, tempo, or energy progression, shifting from **angry early** to **happy late**.
+
+Review: Clean. Markdown bold.
+
+**qwen2.5:3b, sample 1.** Time: 17.9 s.
+
+> The karaoke playlist contains 99 tracks spanning from 1970 to 1979 with a median year of 1976. The playlist is dominated by tracks from the 1970s, with a tempo ranging from 92 to 152 BPM, and an energy that shifts from angry in the early tracks to happy in the later ones. The playlist does not follow a chronological order and features a variety of genres including progressive rock, rock, and hard rock, with no single genre comprising more than 50% of the playlist. The mood of the playlist is predominantly happy with 37% of tracks falling into this category, while 34% are angry. The playlist includes videos from 85 different artists, with Queen's 'Bohemian Rhapsody' being the most-viewed track with over 2.1 billion views.
+
+Review: Overstated: "predominantly happy with 37%". "2.1 billion" is a correct rounding of 2,129,048,516 (the number check flags it). (number check flags 50%, 2.1)
+
+**qwen2.5:3b, sample 2.** Time: 15.6 s.
+
+> The karaoke playlist contains 99 tracks, spanning from 1970 to 1979 with 1976 being the median year. The majority (100%) of these tracks are from the 1970s, with a tempo ranging from 92 to 152 BPM and an energy that starts off angry and ends up happy. The playlist's order does not follow a chronological sequence of years, tempo, or energy levels. Progressive rock and rock genres dominate, each accounting for 12% and 11% of the tracks respectively, with no single genre reaching half the tracks. The top 2 tracks, shared by Michael Jackson, Bee Gees, Frank Zappa, Pink Floyd, and Kiss, have the highest combined YouTube video views of 2,129,048,516. Queen's 'Bohemian Rhapsody' leads with the most views, totaling 2,129,048,516 for its YouTube video.
+
+Review: Wrong: "the top 2 tracks, shared by Michael Jackson, Bee Gees ... have the highest combined views of 2,129,048,516" (that is Queen's track). Overstated: "progressive rock and rock dominate".
+
+#### Genre: Progressive Rock
+
+**qwen3:4b-instruct, sample 1.** Time: 57.2 s.
+
+> The playlist has 99 tracks. Years run from 1966 to 2026, median 2000. The 1970s have the largest share of tracks, 25%. Median tempo 123 BPM; 10th to 90th percentile 96 to 162 BPM. Energy falls, the tempo stays flat, the dominant mood goes from angry early to tender late. The order does not follow year, tempo or energy. Top tags: progressive rock 34%, alternative rock 19%, psychedelic rock 6%. No single genre reaches half the tracks. Mood: angry 46%, tender 26%. 72 different artists. The top count is 3 tracks, shared by Motorpsycho, Deep Purple and Ozric Tentacles. The most-viewed track is Carry on Wayward Son by Kansas, 196,697,380 views of its YouTube video. Summed video views of its tracks are highest for Kansas, 196,697,380.
+
+Review: Clean. Arc right.
+
+**qwen3:4b-instruct, sample 2.** Time: 52.2 s.
+
+> The playlist has 99 tracks. Years run from 1966 to 2026, median 2000. The 1970s have the largest share of tracks, 25%. Median tempo 123 BPM; 10th to 90th percentile 96 to 162 BPM. Energy falls, the tempo stays flat, the dominant mood goes from angry early to tender late. The order does not follow year, tempo or energy. Top tags: progressive rock 34%, alternative rock 19%, psychedelic rock 6%. No single genre reaches half the tracks. Mood: angry 46%, tender 26%. 72 different artists. The top count is 3 tracks, shared by Motorpsycho, Deep Purple and Ozric Tentacles. The most-viewed track is Carry on Wayward Son by Kansas, 196,697,380 views of its YouTube video. Summed video views of its tracks are highest for Kansas, 196,697,380.
+
+Review: Clean. Arc right.
+
+**llama3.2:3b, sample 1.** Time: 17.0 s.
+
+> The playlist features 99 tracks spanning from 1966 to 2026, with the 1970s accounting for the largest share of tracks. The tempo of the tracks ranges from 96 to 162 BPM, with a median tempo of 123 BPM. The top three tracks are shared by three artists, with the most-viewed track, Carry on Wayward Son by Kansas, having 196,697,380 views on YouTube.
+
+Review: Wrong: "the top three tracks are shared by three artists" (it is the artist count, not tracks).
+
+**llama3.2:3b, sample 2.** Time: 12.9 s.
+
+> The playlist has 99 tracks. The 1970s have the largest share of tracks, 25%. The top tags are progressive rock and alternative rock, with 34% and 19% respectively. The most-viewed track is Carry on Wayward Son by Kansas, with 196,697,380 views of its YouTube video.
+
+Review: Clean.
+
+**hermes3:3b, sample 1.** Time: 14.6 s.
+
+> The karaoke playlist contains 99 tracks, 75% of which are from the 1970s. Viewers will find 99 tracks with tempos between 96 and 162 BPM, as the energy level decreases while the tempo remains steady, resulting in an angry mood of 46% and a tender mood of 26%.
+
+Review: Wrong: "75% of which are from the 1970s" (25%; the number check flags it). Garbled: "Viewers will find 99 tracks". (number check flags 75%)
+
+**hermes3:3b, sample 2.** Time: 43.3 s.
+
+> The karaoke playlist contains 99 tracks, all spanning from 1966 to 2006 (median year 2000) ( 99, 1966-2006, 2000 ) with the 1970s comprising the largest share of tracks at 25%. The tempo remains consistent at a median of 123 BPM, with a range of 96 to 162 BPM ( 3 ) over the tracks. The energy levels decrease while the tempo remains flat, with the dominant mood shifting from angry early to tender late. The tracks are ordered without considering year, tempo or energy. Progressive rock (34%), alternative rock (19%), and psychedelic rock (6%) are the top tags in the playlist, with no single genre accounting for half the tracks. The mood of the playlist is predominantly angry (46%) and tender (26%), with 72 different artists featured. The top count of tracks is 3, shared by Motorpsycho, Deep Purple, and Ozric Tentacles. The track Carry on Wayward Son by Kansas has the highest number of YouTube video views, with 196,697,380 views. Kansas is also the artist with the highest total video views of its tracks.
+
+Review: Wrong: "spanning from 1966 to 2006" (2026; the check flags it). Stray "( 99, 1966-2006, 2000 ) ( 3 )". (number check flags 2006, 2006)
+
+**ministral-3:3b, sample 1.** Time: 33.8 s.
+
+> [The playlist has **99 tracks** spanning **1966 to 2026**, with a **median year of 2000**.] The **1970s account for the **largest share of tracks, at 25%**—no single genre exceeds half of the songs, and mood shifts from **angry (46%) early to tender (26%) late**, while tempo remains **flat (median 123 BPM)** across the selection. The top 3 most-repeated artists are **Motorpsycho, Deep Purple, and Ozric Tentacles**, each with **3 tracks** on the list.
+
+Review: Broken markup: an open bracket and unclosed bold. Otherwise right.
+
+**ministral-3:3b, sample 2.** Time: 21.0 s.
+
+> This playlist features **99 tracks** spanning **1966 to 2026**, with the median year being **2000**. The **1970s** hold **25% of the tracks**, and genres like progressive rock (**34%**) and alternative rock (**19%**) dominate, with no single genre exceeding half the selection. The mood shifts from **angry (46%)** early on to **tender (26%)** later, while the order avoids chronological, tempo, or energy-based arrangements.
+
+Review: Overstated: "progressive rock and alternative rock dominate". Otherwise right.
+
+**qwen2.5:3b, sample 1.** Time: 35.4 s.
+
+> The karaoke playlist contains 99 tracks spanning from 1966 to 2026, with the 1970s accounting for the largest share at 25%. The playlist's tempo ranges from 96 to 162 BPM, with a median of 123 BPM. The energy and mood trends show a decline from angry early to tender late, despite the playlist not following a chronological order. Progressive rock and alternative rock are the most popular genres, with progressive rock making up 34% of the playlist. No single genre comprises more than half of the playlist. Motorpsycho, Deep Purple, and Ozric Tentacles have the highest number of tracks, with three tracks shared among them. The most-viewed track is Carry on Wayward Son by Kansas, with 196,697,380 views of its YouTube video.
+
+Review: Overstated: "the most popular genres". Otherwise right.
+
+**qwen2.5:3b, sample 2.** Time: 30.3 s.
+
+> The karaoke playlist includes 99 tracks spanning from 1966 to 2026 with the 1970s having the largest share, 25%. The playlist has a median tempo of 123 BPM, with a tempo range from 96 to 162 BPM. The energy trend starts as angry in the early 1970s and transitions to tender by the late 2000s. The playlist does not follow a chronological order and features tracks from progressive rock, alternative rock, and psychedelic rock. No single genre represents more than 50% of the playlist. The top count of tracks shared by three artists: Motorpsycho, Deep Purple, and Ozric Tentacles. The most-viewed track is 'Carry On Wayward Son' by Kansas, with 196,697,380 views of its YouTube video.
+
+Review: Wrong: "the energy trend starts as angry in the early 1970s and transitions to tender by the late 2000s" (the claims give no years for early and late). (number check flags 50%)
+
 ## Earlier sample (before artists and views were added)
 
 Facts, abridged: 99 tracks, years 2010 to 2019 (median 2013), median BPM 112 (p10 83, p90 152), tempo flat, energy falls, no clear order. Top genres: alternative rock 11%, psychedelic rock 8%, rock 8%. Moods: angry 40%, tender 24%, sad 22%, happy 13%.

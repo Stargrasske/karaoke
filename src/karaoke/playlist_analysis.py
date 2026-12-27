@@ -103,6 +103,113 @@ def _key_smoothness(keys: list[Optional[str]]) -> Optional[float]:
     return round(statistics.fmean(pairs), 2) if pairs else None
 
 
+def _arc_sentence(f: dict[str, Any], tracks: list[dict[str, Any]]) -> Optional[str]:
+    """One sentence on how the night moves: energy, tempo and the dominant mood, early vs late.
+
+    Computed from the same series as the arc claims; the write-up model does not word it.
+    """
+    parts = []
+    energy, tempo = f.get("energy_arc"), f.get("tempo_arc")
+    if energy:
+        parts.append({"rises": "energy rises", "falls": "energy falls",
+                      "flat": "energy stays flat"}[energy])
+    if tempo:
+        parts.append({"rises": "the tempo rises", "falls": "the tempo falls",
+                      "flat": "the tempo stays flat"}[tempo])
+    moods = [t["mood"] for t in tracks if t.get("mood")]
+    n = len(tracks)
+    third = n // 3
+    if third >= 3 and len(moods) >= 2 * third:
+        first = [t.get("mood") for t in tracks[:third] if t.get("mood")]
+        last = [t.get("mood") for t in tracks[-third:] if t.get("mood")]
+        if first and last:
+            a = Counter(first).most_common(1)[0][0]
+            b = Counter(last).most_common(1)[0][0]
+            parts.append(f"the dominant mood goes from {a} early to {b} late" if a != b
+                         else f"the dominant mood stays {a}")
+    if not parts:
+        return None
+    text = ", ".join(parts)
+    return text[0].upper() + text[1:] + "."
+
+
+def _journeys(tracks: list[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """Song-level movement from the mood timelines: a journey, the most borderline, the saddest.
+
+    Each card names the track, its mood path (arc), how many swings it has and the share of
+    its duration that sits on a borderline between two moods. Nothing is guessed: a track
+    without a mood timeline is simply not counted.
+    """
+    rows = [(i, t) for i, t in enumerate(tracks)
+            if isinstance(t.get("mood_summary"), dict) and t["mood_summary"].get("shares")]
+    if not rows:
+        return None
+    out: dict[str, Any] = {"known": len(rows)}
+    bl = [float(t["mood_summary"]["borderline_share"]) for _, t in rows
+          if t["mood_summary"].get("borderline_share") is not None]
+    if bl:
+        out["borderline_median"] = round(statistics.median(bl), 2)
+
+    def card(i: int, t: dict[str, Any]) -> dict[str, Any]:
+        s = t["mood_summary"]
+        steps = [x.strip() for x in str(s.get("arc") or "").split("→") if x.strip()]
+        swings = s.get("swings") or []
+        big = max(swings, key=lambda sw: sw.get("jump", 0)) if swings else None
+        c = {"position": i + 1, "track_id": t.get("track_id"), "title": t.get("title") or "",
+             "artist": t.get("artist") or "", "arc": steps, "swing_count": s.get("swing_count", 0),
+             "borderline_share": s.get("borderline_share"), "shares": s.get("shares", {}),
+             "largest_swing": ({"at_s": big["at_s"], "from": big.get("from"), "to": big.get("to")}
+                               if big and big.get("at_s") is not None else None)}
+        c["sentence"] = _journey_sentence(c)
+        return c
+
+    journeys = [(i, t) for i, t in rows if len(set(
+        x.strip() for x in str(t["mood_summary"].get("arc") or "").split("→") if x.strip())) >= 2]
+    if journeys:
+        i, t = max(journeys, key=lambda it: (it[1]["mood_summary"].get("swing_count", 0),
+                                             it[1]["mood_summary"].get("swings_per_minute", 0)))
+        if t["mood_summary"].get("swing_count", 0) >= 2:
+            out["journey"] = card(i, t)
+    bordered = [(i, t) for i, t in rows if (t["mood_summary"].get("borderline_share") or 0) > 0]
+    if bordered:
+        i, t = max(bordered, key=lambda it: it[1]["mood_summary"]["borderline_share"])
+        out["most_borderline"] = card(i, t)
+        head = f"{out['most_borderline']['title']} by {out['most_borderline']['artist']}"
+        pct = _pct(out["most_borderline"]["borderline_share"])
+        out["most_borderline"]["sentence"] = (
+            f"{head} sits on the line between two moods for {pct} of its length, "
+            "so its mood label is debatable.")
+    sad = [(i, t) for i, t in rows if t["mood_summary"]["shares"].get("sad", 0) > 0]
+    if sad:
+        i, t = max(sad, key=lambda it: it[1]["mood_summary"]["shares"]["sad"])
+        out["saddest"] = card(i, t)
+        head = f"{out['saddest']['title']} by {out['saddest']['artist']}"
+        out["saddest"]["sentence"] = (
+            f"{head} is the saddest track, {_pct(out['saddest']['shares']['sad'])} sad.")
+    return out
+
+
+def _mmss(seconds: float) -> str:
+    m, s = divmod(int(round(seconds)), 60)
+    return f"{m}:{s:02d}"
+
+
+def _journey_sentence(c: dict[str, Any]) -> str:
+    """'X by Y goes from happy to sad, with 4 mood swings (biggest turn at 2:20, angry to sad).'"""
+    steps = c["arc"]
+    head = f"{c['title']} by {c['artist']}"
+    if len(steps) >= 2 and steps[0] != steps[-1]:
+        path = f"goes from {steps[0]} to {steps[-1]}"
+    else:
+        distinct = list(dict.fromkeys(steps))
+        path = f"swings between {' and '.join(distinct[:2])}" if len(distinct) >= 2 else "stays put"
+    s = f"{head} {path}, with {c['swing_count']} mood swings"
+    big = c.get("largest_swing")
+    if big and big.get("at_s") is not None:
+        s += f" (biggest turn at {_mmss(big['at_s'])}, {big['from']} to {big['to']})"
+    return s + "."
+
+
 def facts(tracks: list[dict[str, Any]], name: Optional[str] = None) -> dict[str, Any]:
     """Facts about a playlist's sound and order, from per-track rows in playlist order.
 
@@ -205,6 +312,12 @@ def facts(tracks: list[dict[str, Any]], name: Optional[str] = None) -> dict[str,
     smooth = _key_smoothness([t.get("key") for t in tracks])
     if smooth is not None:
         out["key_smoothness"] = smooth
+    arc = _arc_sentence(out, tracks)
+    if arc:
+        out["arc"] = arc  # computed in code; the write-up model does not word it
+    journeys = _journeys(tracks)
+    if journeys:
+        out["journeys"] = journeys
     return out
 
 
@@ -240,12 +353,8 @@ def claims(f: dict[str, Any]) -> list[str]:
     if f.get("bpm"):
         b = f["bpm"]
         out.append(f"Median tempo {b['median']} BPM; 10th to 90th percentile {b['p10']} to {b['p90']} BPM.")
-    if f.get("tempo_arc"):
-        out.append(f"Tempo {f['tempo_arc']} across the night." if f["tempo_arc"] != "flat"
-                   else "Tempo stays flat across the night.")
-    if f.get("energy_arc"):
-        out.append(f"Energy {f['energy_arc']} across the night." if f["energy_arc"] != "flat"
-                   else "Energy stays flat across the night.")
+    if f.get("arc"):
+        out.append(f["arc"])  # energy, tempo and mood early vs late, computed in facts()
     if f.get("sorted_by", "").startswith("no clear order"):
         out.append("The order does not follow year, tempo or energy.")
     elif f.get("sorted_by"):
@@ -294,14 +403,13 @@ CLAIMS_PROMPT = (
     "The user message lists verified claims, one per line. Write two or three plain sentences "
     "using only those claims. Copy every number exactly as written. Do not add a claim, a "
     "comparison or a word such as most, largest or majority unless the claims say it. "
-    "Reply as a JSON object with two keys: description (the sentences) and arc (one short "
-    "phrase on how the night moves, taken from the energy or tempo claim)."
+    "Reply as a JSON object with one key: description (the sentences)."
 )
 
 DESCRIBE_SCHEMA: dict[str, Any] = {
     "type": "object",
-    "properties": {"description": {"type": "string"}, "arc": {"type": "string"}},
-    "required": ["description", "arc"],
+    "properties": {"description": {"type": "string"}},
+    "required": ["description"],
 }
 
 
@@ -375,6 +483,8 @@ def describe(playlist_facts: dict[str, Any], model: str = WRITE_UP_MODEL,
         log.warning("playlist analysis: Ollama write-up skipped: %s", exc)
         return {}
     out = _parse_reply(text)
+    if variant == "claims":
+        out["arc"] = playlist_facts.get("arc", "")  # computed, never model-written
     out["model"] = model
     out["variant"] = variant
     out["ai_generated"] = True
@@ -417,7 +527,7 @@ def load_tracks(playlist_id: str, conn: Any) -> tuple[Optional[str], list[dict[s
                         (playlist_id,)).fetchone()
     rows = conn.execute(
         """
-        SELECT spt.artist, spt.title,
+        SELECT spt.track_id, spt.artist, spt.title,
                a.bpm, a.energy, a.detected_key AS key,
                (SELECT v.views FROM yt_video_views v WHERE v.video_id = spt.video_id) AS views,
                (SELECT y.year FROM track_year y WHERE y.track_id = spt.track_id
@@ -430,7 +540,9 @@ def load_tracks(playlist_id: str, conn: Any) -> tuple[Optional[str], list[dict[s
                    ORDER BY ag.weight DESC NULLS LAST LIMIT 1),
                  (SELECT g.genre FROM track_genre g WHERE g.track_id = spt.track_id)) AS genre,
                (SELECT m.summary->>'dominant' FROM track_moods m WHERE m.track_id = spt.track_id
-                  ORDER BY m.updated_at DESC LIMIT 1) AS mood
+                  ORDER BY m.updated_at DESC LIMIT 1) AS mood,
+               (SELECT m.summary FROM track_moods m WHERE m.track_id = spt.track_id
+                  ORDER BY m.updated_at DESC LIMIT 1) AS mood_summary
         FROM saved_playlist_tracks spt
         LEFT JOIN track_analysis a ON a.track_id = spt.track_id
         WHERE spt.playlist_id = %s
@@ -439,6 +551,29 @@ def load_tracks(playlist_id: str, conn: Any) -> tuple[Optional[str], list[dict[s
         (playlist_id,),
     ).fetchall()
     return (head or {}).get("name"), [dict(r) for r in rows]
+
+
+def lyric_quote(track_id: Any, conn: Any, at_s: Optional[float] = None) -> Optional[dict[str, Any]]:
+    """One lyric line for a track: the last timed line before ``at_s`` (else the first), or the
+    first plain line. Lines of fewer than three words are skipped."""
+    row = conn.execute(
+        "SELECT synced_lyrics, plain_lyrics FROM lyrics WHERE track_id = %s "
+        "AND (synced_lyrics IS NOT NULL OR plain_lyrics IS NOT NULL) "
+        "ORDER BY (synced_lyrics IS NOT NULL) DESC LIMIT 1", (track_id,)).fetchone()
+    if not row:
+        return None
+    if row["synced_lyrics"]:
+        timed = []
+        for line in row["synced_lyrics"].splitlines():
+            m = re.match(r"^\[(\d+):(\d+(?:\.\d+)?)\]\s*(.*)$", line.strip())
+            if m and len(m.group(3).split()) >= 3:
+                timed.append((int(m.group(1)) * 60 + float(m.group(2)), m.group(3).strip()))
+        if timed:
+            before = [x for x in timed if at_s is not None and x[0] <= at_s]
+            t, text = before[-1] if before else timed[0]
+            return {"line": text, "at": _mmss(t), "source": "synced lyrics"}
+    plain = [x.strip() for x in (row["plain_lyrics"] or "").splitlines() if len(x.split()) >= 3]
+    return {"line": plain[0], "at": None, "source": "lyrics"} if plain else None
 
 
 def analyse(playlist_id: str, conn: Any = None, with_llm: bool = True,
@@ -451,11 +586,17 @@ def analyse(playlist_id: str, conn: Any = None, with_llm: bool = True,
     c = conn or localcache.connect()
     try:
         name, tracks = load_tracks(playlist_id, c)
+        result: dict[str, Any] = {"playlist_id": playlist_id, "name": name,
+                                  "facts": facts(tracks, name=name)}
+        card = (result["facts"].get("journeys") or {}).get("journey")
+        if card and card.get("track_id") is not None:
+            at = (card.get("largest_swing") or {}).get("at_s")
+            quote = lyric_quote(card["track_id"], c, at)
+            if quote:
+                card["quote"] = quote  # a lyric line from the track itself, for the spotlight
     finally:
         if own:
             c.close()
-    result: dict[str, Any] = {"playlist_id": playlist_id, "name": name,
-                              "facts": facts(tracks, name=name)}
     if with_llm and tracks:
         desc = describe(result["facts"], model=model, url=url)
         tag = tagline(name or playlist_id, model=tagline_model, url=url)
