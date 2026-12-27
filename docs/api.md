@@ -189,25 +189,36 @@ This reference is generated from Python docstrings with `mkdocstrings`.
 
 ## Mood Pictures: HTTP and Tools
 
-Two services serve mood pictures. The stage (`:8765`, `karaoke-ctrl-api`) runs live with its original endpoints. The preview (`:8770`, `karaoke-moodpic`) is the new API. It listens on 127.0.0.1 only and has no auth, like the other control APIs. Both read the same base images. The design is in [concepts/mood-art.md](concepts/mood-art.md).
+Two services serve mood pictures. The stage (`:8765`, `karaoke-ctrl-api`) keeps its original endpoints, and its feeling image reads the scene folder only. The preview (`:8770`, `karaoke-moodpic`) is the new API. It listens on 127.0.0.1 only and has no auth, like the other control APIs. The design and known issues are in [concepts/mood-art.md](concepts/mood-art.md).
 
 | Service | Call | Returns |
 |---|---|---|
-| `:8765` | `GET /api/mood-feeling-image?mood=<mood>` | a base image from the mood folder, at random: scenes and ring images alike |
-| `:8765` | `GET /api/mood-cover-image?mood=<mood>` | a cached cover, scored by colour |
-| `:8765` | `GET /api/mood-still`, `/api/mood-art`, `/api/mood-pixels` | the 1920 × 1080 still, the coin-flip picture and the 32 × 32 grid (unchanged) |
-| `:8770` | `GET /api/mood-image?mood=<mood>&seed=0&mode=mix&cells=64&px=512&energy=0.5` | the picture as PNG (`seed` must be 0 or more). Headers: `X-Mood-Source` (`cover`, `feeling`, `cover+feeling` or `rings`), `X-Ring-Score`, `X-Cover-Score` (`-` if none), `X-Seed`, `X-Mode` |
+| `:8765` | `GET /api/mood-feeling-image?mood=<mood>` | a scene from the mood folder, at random (unchanged) |
+| `:8765` | `GET /api/mood-cover-image?mood=<mood>` | a cached cover, scored by colour (unchanged) |
+| `:8765` | `GET /api/mood-still`, `/api/mood-art`, `/api/mood-pixels` | unchanged |
+| `:8770` | `GET /api/mood-image?mood=<mood>&chord=<name>&since=<seconds>&mode=mix&base=any&seed=0&energy=0.5&cells=64&px=512` | the picture as PNG. Parameters below |
+| `:8770` | `GET /api/live` | the song on stage: `chord`, `chord_roman`, `next_chord`, `next_chord_in`, `since` (seconds the chord has sounded, measured by the preview), `mood_feeling`, `energy`, `seed`, `position_s`, `fetched_at`. Cached for 2.5 s. `live: false` when the stage does not answer |
 | `:8770` | `GET /api/moods` | every mood folder with its `scenes` and `rings` counts |
-| `:8770` | `POST /api/mood-bases?mood=<mood>&count=2` | the creation call: writes `ring-NN.png` into that mood's folder (`count` 1 to 10). Existing files are kept |
-| `:8770` | `GET /api/live` | the song on stage now, with its `seed`, `mood_feeling` and `energy`. Cached for 2.5 s. `live: false` when the stage does not answer |
-| `:8770` | `GET /` | a viewer. It follows the stage, or you set mood, seed, energy, cells (64, 32 or 16) and mode (`mix` default, `rings`, `mosaic`) by hand |
+| `:8770` | `POST /api/mood-bases?mood=<mood>&count=2` | writes `ring-NN.png` into `static/images/moods-rings/<mood>/` (`count` 1 to 10). Existing files are kept |
+| `:8770` | `GET /` | a viewer. It follows the chord, mood and energy on stage, or you set the same controls by hand |
+
+Parameters of `/api/mood-image`:
+
+- `mode`: `mix` (the default) shows the base, with the rings tinting it by at most 30%, and the triad on top. `rings` shows the rings and the triad only. `mosaic` shows the base with a cover in 4 × 4-cell blocks, only in the blocks around the triad's shape.
+- `chord`: a chord name such as `C`, `Am`, `G#m7`, `Bdim`, `D#sus4`. Empty or unreadable means no triad, and seed-driven rings are used instead.
+- `since`: seconds since the chord began, from 0 to 60, rounded to 0.2 s. The triad flashes at 0 and settles to a steady level after 1.5 s. The rings move outward with it.
+- `base`: `any` (the default), `scene` or `ring`.
+- `seed`: chooses the base image and the cover. The same arguments always give the same bytes.
+- `energy` (0 to 1) sets the number of rings. `cells` is 16, 32 or 64. `px` is the output size, 64 to 1024.
+
+Headers on the PNG: `X-Chord`, `X-Figure` (`true` when the triad is drawn), `X-Since`, `X-Base` (what was asked for), `X-Base-File` (what was used, e.g. `happy/1.png`), `X-Mood-Source` (`rings`, `feeling`, `cover` or `cover+feeling`), `X-Ring-Score`, `X-Cover-Score` (`-` if there is no cover), `X-Seed`, `X-Mode`.
 
 Create base images without the API:
 
     .venv/bin/python -m karaoke.moodpic add-bases --count 2
     .venv/bin/python -m karaoke.moodpic add-bases --mood sad --count 1
 
-Scene images (`1.png`, `2.png`) come from `scripts/generate_mood_images.py`, which registers `2.png` for all 27 moods and `1.png` for 8. It writes the registered images that are missing; `--force` rewrites them. Nineteen `1.png` files were not made by it; see [concepts/mood-art.md](concepts/mood-art.md). Ring images have their own names (`ring-NN.png`), so the two never overwrite each other.
+Scene images (`1.png`, `2.png`) come from `scripts/generate_mood_images.py`. It writes the registered images that are missing, and `--force` rewrites them. Ring images are separate files in another folder, so the two never overwrite each other.
 
 ::: karaoke.moodpic
 
