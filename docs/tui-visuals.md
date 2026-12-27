@@ -34,6 +34,8 @@ analysis (for BPM). It stacks four things:
 
 ## Mood imagery (`moodart` + `moodframe`)
 
+> The current picture sources for the mood square (all of them, not only the TUI) are in [concepts/mood-art.md](concepts/mood-art.md). This section is kept for the TUI's own history.
+
 The mood square used to spend eight rows saying one word. It now shows a
 *picture* of the current feeling, drawn as coloured terminal cells.
 

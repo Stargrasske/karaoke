@@ -8,4 +8,5 @@ Design notes and measured research behind the karaoke platform — the "why it w
 - [Dead-reckoned lyric sync](dead-reckoned-lyric-sync.md): projecting a playhead from a fingerprint offset + monotonic clock when there is no player progress API.
 - [RAG grounding for small LLMs](rag-grounding-small-llms.md): how retrieval + prompt shape make 0.6B-3B models answer factual DJ questions correctly.
 - [APU LLM inference performance](apu-llm-inference-performance.md): GTT vs VRAM, memory-bandwidth-bound inference, and power-profile/heat tradeoffs on the Framework 13 APU.
+- [Mood art](mood-art.md): the five picture sources (covers, feeling images, computed mosaic, mood still, pixel grid), how each is picked, and the known issues. Current; supersedes the older mood-imagery notes.
 - [Playlist analysis](playlist-analysis.md): what a saved playlist's facts say (sort, tempo and energy arcs, genres, moods, keys), and why the AI write-up is split between two models.
