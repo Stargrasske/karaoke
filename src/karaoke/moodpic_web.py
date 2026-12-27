@@ -6,25 +6,29 @@ Run with ``python -m karaoke.moodpic_web``. The port comes from ``KARAOKE_MOODPI
 """
 from __future__ import annotations
 
+import asyncio
 import io
 import json
 import math
 import os
 import threading
 import time
+import urllib.parse
 import urllib.request
 import zlib
 from collections import OrderedDict
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Query, Response
+from fastapi import FastAPI, HTTPException, Query, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 from PIL import Image
 
-from . import moodpic
+from . import audio_analyser, moodpic
+from .live_viz_html import LIVE_VIZ_HTML
 
 PORT = int(os.environ.get("KARAOKE_MOODPIC_PORT", "8770"))
 STAGE_STATE_URL = os.environ.get("KARAOKE_STAGE_STATE_URL", "http://127.0.0.1:8765/api/stage/state")
+STAGE_BASE_URL = STAGE_STATE_URL.rsplit("/api/", 1)[0] if "/api/" in STAGE_STATE_URL else "http://127.0.0.1:8765"
 MAX_PNG = 96
 
 app = FastAPI(title="Karaoke mood pictures (preview)")
@@ -44,7 +48,7 @@ select, input { background: #121725; color: #d8dde8; border: 1px solid #2a3142; 
 #now, #note { max-width: 460px; opacity: 0.85; margin-bottom: 8px; }
 small { opacity: 0.6; font-weight: normal; }
 </style>
-<h2 style="width:100%; margin: 0">Mood pictures <small>preview on this machine · the stage still uses the old endpoints</small></h2>
+<h2 style="width:100%; margin: 0">Mood pictures <small>preview on this machine · the stage still uses the old endpoints · <a href="/live" style="color:#00f2fe; text-decoration:none;">Live audio visualizer →</a></small></h2>
 <img id="pic" alt="mood picture">
 <div>
   <div id="now"></div>
@@ -140,6 +144,64 @@ document.querySelectorAll("#mood,#seed,#energy,#cells,#base,#chord,#since,input[
 @app.get("/", response_class=HTMLResponse)
 def viewer() -> str:
     return VIEWER_HTML
+
+
+@app.get("/live", response_class=HTMLResponse)
+def live_visualizer() -> str:
+    """Live audio-reactive visualizer preview (4 switchable concepts)."""
+    return LIVE_VIZ_HTML
+
+
+@app.get("/api/audio/frame")
+async def audio_frame() -> dict:
+    """Latest desktop-monitor FFT + oscilloscope frame."""
+    return audio_analyser.get_analyser().snapshot(auto_start=True)
+
+
+@app.websocket("/ws/audio-analyser")
+async def ws_audio_analyser(websocket: WebSocket) -> None:
+    """Stream live desktop-monitor audio analysis frames at ~30 fps."""
+    await websocket.accept()
+    analyser = audio_analyser.get_analyser()
+    analyser.ensure_running()
+    try:
+        while True:
+            frame = analyser.snapshot(auto_start=True)
+            await websocket.send_json(frame)
+            await asyncio.sleep(1.0 / 30.0)
+    except (WebSocketDisconnect, Exception):
+        return
+
+
+def _proxy_stage_image(path_and_query: str) -> Response:
+    url = f"{STAGE_BASE_URL}{path_and_query}"
+    try:
+        with urllib.request.urlopen(url, timeout=4) as resp:
+            if resp.status >= 400:
+                raise HTTPException(status_code=502, detail="upstream image error")
+            body = resp.read()
+            ctype = resp.headers.get("Content-Type", "image/png")
+            return Response(content=body, media_type=ctype, headers={"Cache-Control": "public, max-age=60"})
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=404, detail=f"image unavailable: {exc}")
+
+
+@app.get("/api/cover-proxy")
+def cover_proxy(art_url: str = "") -> Response:
+    """Same-origin proxy for the playing song's cover (library=0, never random)."""
+    if not art_url:
+        raise HTTPException(status_code=404, detail="no art_url")
+    qs = urllib.parse.urlencode({"library": "0", "art_url": art_url})
+    return _proxy_stage_image(f"/api/mood-cover-image?{qs}")
+
+
+@app.get("/api/feeling-proxy")
+def feeling_proxy(mood: str = "neutral") -> Response:
+    """Same-origin proxy for a mood's feeling scene image."""
+    qs = urllib.parse.urlencode({"mood": mood or "neutral"})
+    return _proxy_stage_image(f"/api/mood-feeling-image?{qs}")
 
 
 @app.get("/api/health")
@@ -290,6 +352,7 @@ def live() -> dict:
         "next_chord_in": s.get("next_chord_in"),
         "since": None if since is None else round(since, 2),
         "seed": zlib.crc32(f"{artist}|{title}".encode()),
+        "art_url": s.get("art_url") or "",
         "position_s": s.get("position_s"),
         "fetched_at": round(now, 2),
     }
