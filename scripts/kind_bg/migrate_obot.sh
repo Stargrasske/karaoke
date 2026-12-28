@@ -8,18 +8,14 @@
 # to the target node, and verifies health + MCP.
 set -euo pipefail
 
-FROM="${1:-kind-karaoke}"
-TO="${2:-kind-karaoke-green}"
+FROM="${1:?from context}"
+TO="${2:?to context}"
 REPO=/home/tina/karaoke
 BACKUP="${BACKUP:-/home/tina/karaoke-backups/latest}"
 TUNNEL_ENV="$HOME/.config/obot/tunnel.env"
 
-node_ip() {
-  case "$1" in
-    kind-karaoke) echo 172.18.0.2 ;;
-    kind-karaoke-green) echo 172.18.0.3 ;;
-    *) echo "unknown context $1" >&2; exit 2 ;;
-  esac
+node_ip() {   # address on the shared `kind` bridge; it changes when a cluster is recreated, so ask docker
+  docker inspect "${1#kind-}-control-plane" -f '{{.NetworkSettings.Networks.kind.IPAddress}}' || { echo "unknown context $1" >&2; exit 2; }
 }
 TO_IP="$(node_ip "$TO")"
 OUT="$(mktemp -d /home/tina/karaoke-backups/.obot-migrate.XXXXXX)"
@@ -114,7 +110,7 @@ python3 - "$TUNNEL_ENV" "$TO_IP" <<'PY'
 import os, stat, sys
 path, ip = sys.argv[1], sys.argv[2]
 lines = open(path, encoding='utf-8').read().splitlines()
-out = [f'OBOT_BASE_URL=http://{ip}:30080' if l.startswith('OBOT_BASE_URL=') else l for l in lines]
+out = [f'OBOT_BASE_URL=http://obot.karaoke.internal:30080' if l.startswith('OBOT_BASE_URL=') else l for l in lines]
 tmp = path + '.tmp'
 with open(tmp, 'w', encoding='utf-8') as fh:
     fh.write('\n'.join(out) + '\n')

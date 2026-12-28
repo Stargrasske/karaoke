@@ -19,7 +19,7 @@ FREEZE="karaoke-celery-worker karaoke-celery-clap karaoke-celery-sync karaoke-re
 IP_blue=172.30.0.11
 IP_green=172.30.0.12
 
-ctx()   { [ "$1" = blue ] && echo kind-karaoke || echo kind-karaoke-green; }
+ctx()   { echo "kind-karaoke-$1"; }
 ip()    { [ "$1" = blue ] && echo "$IP_blue" || echo "$IP_green"; }
 say()   { echo "[rollback-test $ORIGINAL->$TARGET] $*"; }
 

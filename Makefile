@@ -298,7 +298,8 @@ k8s-undeploy: ## Remove the karaoke API from the cluster (keeps the PVC)
 # --- Blue/green kind upgrade (scripts/kind_bg) -------------------------------
 # COLOR selects the cluster: legacy=karaoke (blue), new=karaoke-green.
 COLOR ?= green
-BG_CLUSTER = $(if $(filter blue legacy,$(COLOR)),karaoke,karaoke-$(COLOR))
+BG_CLUSTER = $(if $(filter legacy,$(COLOR)),karaoke,karaoke-$(COLOR))
+BG_IP = 172.30.0.$(if $(filter blue legacy,$(COLOR)),11,12)
 BG_CONTEXT = kind-$(BG_CLUSTER)
 
 kustomize-check: ## Render both blue/green overlays (catches kustomize/helm errors)
@@ -309,8 +310,12 @@ kind-backup: ## Full backup of a cluster (CTX=kind-karaoke-green; default = COLO
 	bash scripts/kind_bg/backup.sh $(or $(CTX),$(BG_CONTEXT))
 
 kind-create: ## Create a kind cluster for COLOR (green|blue)
-	kind create cluster --config deploy/kind/cluster-$(COLOR).yaml
-	docker network connect --ip 172.30.0.$(if $(filter blue legacy,$(COLOR)),11,12) karaoke-net $(BG_CLUSTER)-control-plane
+	@if grep -q 'disableDefaultCNI: true' deploy/kind/cluster-$(COLOR).yaml; then \
+		bash scripts/kind_bg/create_cilium.sh deploy/kind/cluster-$(COLOR).yaml $(BG_IP); \
+	else \
+		kind create cluster --config deploy/kind/cluster-$(COLOR).yaml && \
+		docker network connect --ip $(BG_IP) karaoke-net $(BG_CLUSTER)-control-plane; \
+	fi
 	kind load docker-image $(IMAGE) --name $(BG_CLUSTER)
 
 kind-deploy: ## Render+apply the COLOR overlay (server-side) to its cluster
@@ -457,6 +462,8 @@ ytmusic-sync: ## Perform bi-directional playlist sync with YouTube Music
 systemd-install: ## Install/refresh the karaoke systemd --user units (symlinks to deploy/systemd)
 	mkdir -p $(HOME)/.config/systemd/user
 	ln -sf $(CURDIR)/deploy/systemd/karaoke-api.service $(HOME)/.config/systemd/user/
+	ln -sf $(CURDIR)/deploy/systemd/karaoke-os-snapshot.service $(HOME)/.config/systemd/user/
+	ln -sf $(CURDIR)/deploy/systemd/karaoke-os-snapshot.timer $(HOME)/.config/systemd/user/
 	ln -sf $(CURDIR)/deploy/systemd/karaoke-ctrl-api.service $(HOME)/.config/systemd/user/
 	ln -sf $(CURDIR)/deploy/systemd/karaoke-mpris.service $(HOME)/.config/systemd/user/
 	ln -sf $(CURDIR)/deploy/systemd/karaoke-mq-forward.service $(HOME)/.config/systemd/user/
@@ -487,7 +494,7 @@ systemd-install: ## Install/refresh the karaoke systemd --user units (symlinks t
 	# one drop-in for every karaoke-*.service: where the cluster-hosted backends are (OPENSEARCH_URL ...)
 	ln -sfn $(CURDIR)/deploy/systemd/karaoke-.service.d $(HOME)/.config/systemd/user/karaoke-.service.d
 	systemctl --user daemon-reload
-	systemctl --user enable karaoke.target karaoke-healthcheck.timer karaoke-k8s-pgbackup.timer bao-karaoke-env.service
+	systemctl --user enable karaoke.target karaoke-healthcheck.timer karaoke-k8s-pgbackup.timer karaoke-os-snapshot.timer bao-karaoke-env.service
 	@echo "Installed. Start with: make systemd-up"
 
 eso-bootstrap: ## Create Secret external-secrets/vault-approle-eso (AppRole for the ClusterSecretStore) from ~/.config/karaoke/eso-*-id

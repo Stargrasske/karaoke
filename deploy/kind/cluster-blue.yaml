@@ -1,6 +1,11 @@
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: karaoke-blue
+# Cilium instead of kindnet: create with scripts/kind_bg/create_cilium.sh (make kind-create COLOR=blue).
+networking:
+  disableDefaultCNI: true
+  kubeProxyMode: "none"
+  podSubnet: "10.245.0.0/16"   # differs from green, so the clusters could be meshed later
 nodes:
   - role: control-plane
     image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
@@ -9,6 +14,5 @@ nodes:
         containerPath: /var/local-path-provisioner
       - hostPath: /home/tina/karaoke-backups/os-snapshots
         containerPath: /snapshots
-# Used on the NEXT upgrade cycle, when the original `karaoke` cluster retires and
-# blue is recreated clean at 172.30.0.11. Until then the legacy `karaoke` cluster
-# plays blue (it has no extraMounts; its PV data is on the node's docker volume).
+# The /snapshots folder is shared with green. Register the repository here with "readonly": true: two clusters writing
+# to one snapshot repository corrupts it.

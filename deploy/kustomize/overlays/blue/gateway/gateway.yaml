@@ -1,0 +1,52 @@
+# One entry point by hostname, next to the NodePorts (which stay, so no client has to change).
+# Cilium serves it on the node's own address; the names already come from dnsmasq.
+apiVersion: v1
+kind: Namespace
+metadata: {name: gateway}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata: {name: karaoke, namespace: gateway}
+spec:
+  gatewayClassName: cilium
+  listeners:
+    - name: http
+      protocol: HTTP
+      port: 8080
+      allowedRoutes: {namespaces: {from: All}}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: api, namespace: karaoke}
+spec:
+  parentRefs: [{name: karaoke, namespace: gateway}]
+  hostnames: ["api.blue.karaoke.internal", "api.active.karaoke.internal"]
+  rules:
+    - backendRefs: [{name: karaoke-api, port: 8000}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: mq, namespace: karaoke}
+spec:
+  parentRefs: [{name: karaoke, namespace: gateway}]
+  hostnames: ["mq.blue.karaoke.internal", "mq.active.karaoke.internal"]
+  rules:
+    - backendRefs: [{name: rabbitmq, port: 15672}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: os, namespace: default}
+spec:
+  parentRefs: [{name: karaoke, namespace: gateway}]
+  hostnames: ["os.blue.karaoke.internal", "os.active.karaoke.internal"]
+  rules:
+    - backendRefs: [{name: opensearch-cluster-master, port: 9200}]
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: dash, namespace: default}
+spec:
+  parentRefs: [{name: karaoke, namespace: gateway}]
+  hostnames: ["dash.blue.karaoke.internal", "dash.active.karaoke.internal"]
+  rules:
+    - backendRefs: [{name: opensearch-dashboards, port: 5601}]

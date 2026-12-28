@@ -7,3 +7,6 @@ resources:
   - argo-events
   - opensearch
   - opensearch-dashboards
+  - external-secrets
+  - external-secrets-store
+  - gateway

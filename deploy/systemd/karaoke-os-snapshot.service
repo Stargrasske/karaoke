@@ -1,0 +1,12 @@
+[Unit]
+Description=Nightly OpenSearch snapshot of the karaoke indices (active cluster), keeps the newest 14
+After=network-online.target
+StartLimitIntervalSec=2h
+StartLimitBurst=4
+
+[Service]
+Type=oneshot
+ExecStart=/home/tina/karaoke/.venv/bin/python /home/tina/karaoke/scripts/kind_bg/os_snapshot.py nightly
+Restart=on-failure
+RestartSec=15min
+Nice=10

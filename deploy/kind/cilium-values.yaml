@@ -1,0 +1,18 @@
+# Cilium for the karaoke kind clusters. Chart version is pinned in scripts/kind_bg/create_cilium.sh.
+ipam: {mode: kubernetes}
+devices: "eth+"                      # eth1 (karaoke-net) is attached after creation; NodePorts must work there
+operator: {replicas: 1}              # single node
+image: {pullPolicy: IfNotPresent}
+
+# Cilium replaces kube-proxy: required by its Gateway API.
+kubeProxyReplacement: true
+k8sServicePort: 6443                 # k8sServiceHost is set per cluster by the script
+socketLB: {hostNamespaceOnly: true}  # gVisor pods have their own network stack and miss socket-level load balancing
+
+# Gateway on the node's own address: DNS keeps pointing at the node, so the blue/green switch does not change.
+gatewayAPI:
+  enabled: true
+  hostNetwork: {enabled: true}
+
+hubble:
+  relay: {enabled: true}             # who talked to whom, what was dropped

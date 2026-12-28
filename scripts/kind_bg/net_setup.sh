@@ -29,7 +29,7 @@ attach() {  # <node> <ip>
   fi
 }
 echo "[net] attach nodes"
-attach karaoke-control-plane 172.30.0.11
+attach karaoke-blue-control-plane 172.30.0.11
 attach karaoke-green-control-plane 172.30.0.12
 
 echo "[net] dnsmasq addn-hosts"

@@ -101,9 +101,9 @@ class BashWiringTests(unittest.TestCase):
             self.assertEqual(subprocess.run(["bash", "-n", str(ROOT / "scripts/kind_bg" / f)]).returncode, 0, f)
 
     def test_each_switch_step_uses_its_own_role(self):
-        self.assertRegex(self.sw, r'run "as_app \\"\$REPO/\.venv/bin/python\\" \\"\$HERE/os_dump\.py\\" load')       # load = service login
+        self.assertIn('snap restore --url $(os_url "$TO") --snapshot $SNAP --overwrite', self.sw)                    # sync = snapshot
+        self.assertNotIn("os_dump.py", self.sw)
         self.assertRegex(self.sw, r'repair_dashboards\(\) \{\n  as_admin ')                                              # repair = admin
-        self.assertNotRegex(self.sw, r'as_(app|admin)[^\n]*os_dump\.py\\" dump')                                        # dump = backup (env)
 
     def test_no_password_can_reach_a_dry_run_echo(self):
         self.assertNotRegex(self.sw, r'run "[^"\n]*\$OPENSEARCH_PASSWORD')      # expanded only when the wrapper runs, never in the echoed string

@@ -28,6 +28,9 @@ DROP_META = (
 )
 
 
+OBOT_PUBLIC_URL = "http://obot.karaoke.internal:30080"
+
+
 def clean(obj: dict, ip: str) -> dict:
     if not isinstance(obj, dict):
         return obj
@@ -53,7 +56,9 @@ def clean(obj: dict, ip: str) -> dict:
         spec["replicas"] = 0
     elif kind == "ConfigMap" and meta.get("name") == "obot-internal-config":
         data = obj.setdefault("data", {})
-        data["OBOT_SERVER_HOSTNAME"] = f"http://{ip}:30080"
+        # Callback base must be the stable DNS name (dnsmasq -> green node), not a node IP:
+        # a bridge IP changes when clusters are rebuilt (see docs/howto-obot.md).
+        data["OBOT_SERVER_HOSTNAME"] = OBOT_PUBLIC_URL
     return obj
 
 
