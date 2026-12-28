@@ -13,13 +13,13 @@ flowchart LR
         Player["Desktop Playback<br/>Spotify / Chromium / TUI"]
     end
 
-    subgraph Cluster["kind-karaoke Cluster"]
+    subgraph Cluster["kind-karaoke-green Cluster"]
         Obot["Obot MCP Gateway<br/>:30080"]
     end
 
     Tunnel["obot tunnel<br/>karaoke-obot-tunnel.service"]
 
-    Obot -->|"Model inference<br/>http://172.18.0.1:11434"| Ollama
+    Obot -.->|"optional model provider"| Ollama
     Tunnel -->|"outbound, authenticated"| Obot
     Tunnel --> MCP
     MCP --> PG
@@ -137,9 +137,12 @@ make mcp                               # Run manually in foreground
 
 ## Connecting Obot to the DJ
 
+The AI DJ chat does not need Obot: it calls Ollama directly. These steps only publish the MCP server through the
+gateway. Each user also needs an MCP access policy, otherwise the connect URL returns `403`.
+
 1. **Access Obot**:
-   Open [http://172.18.0.2:30080](http://172.18.0.2:30080) in your browser.
-2. **Configure Model Provider (Ollama)**:
+   Open [http://obot.karaoke.internal:30080](http://obot.karaoke.internal:30080) and sign in.
+2. **Optional: model provider (Ollama)** (host address not re-tested since the cluster move):
    * Go to **Model Providers** -> **Ollama**.
    * Set **Host** to `http://172.18.0.1:11434`.
    * Enable model `qwen2.5:3b` (see [Choosing the AI DJ model](dj-model-benchmark.md)).
