@@ -1,0 +1,18 @@
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: karaoke-green
+nodes:
+  - role: control-plane
+    # kind v0.33.0 default node image (Kubernetes 1.37), pinned by digest.
+    image: kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+    extraMounts:
+      # PV data on /home (not the near-full /var/lib/docker); survives node recreation.
+      - hostPath: /home/tina/kind-data/karaoke-green/local-path
+        containerPath: /var/local-path-provisioner
+      # Shared OpenSearch snapshot repo (same dir on blue + green -> snapshot here,
+      # restore there). path.repo=/snapshots is set by the snapshots component.
+      - hostPath: /home/tina/karaoke-backups/os-snapshots
+        containerPath: /snapshots
+# No extraPortMappings: host reaches NodePorts via the karaoke-net fixed IP
+# (172.30.0.12) through the dnsmasq *.active.karaoke.internal names. Two clusters
+# cannot both bind the same host port, and this avoids re-exposing 0.0.0.0:9200.

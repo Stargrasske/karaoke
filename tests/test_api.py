@@ -175,11 +175,10 @@ def test_deployable_modules_do_not_require_textual():
         "import karaoke.api, karaoke.ctrl_api;"
         "print('OK')"
     )
-    # Inherit the parent environment rather than replacing it outright: a bare
-    # {"PYTHONPATH": ..., "PATH": ""} drops OS-required variables (SystemRoot on
-    # Windows, needed for asyncio's overlapped I/O; similar gaps on macOS/Linux),
-    # so the subprocess crashed before even reaching the import under test.
-    env = {**os.environ, "PYTHONPATH": str(src)}
+    env = {"PYTHONPATH": str(src), "PATH": ""}
+    import os
+    if "KARAOKE_DATA_DIR" in os.environ:
+        env["KARAOKE_DATA_DIR"] = os.environ["KARAOKE_DATA_DIR"]
     result = subprocess.run(
         [sys.executable, "-c", script],
         capture_output=True, text=True, env=env,

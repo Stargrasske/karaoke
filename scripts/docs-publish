@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Publish a pre-built Quartz site to /srv/docs, as root.
+#
+# This exists so the single NOPASSWD sudoers entry (tina -> THIS script) cannot be turned into a
+# generic root rsync/install: the site is checked against a fixed allowlist and the source path is
+# derived, never taken from the caller. Root-owned, not writable by tina.
+set -euo pipefail
+
+site="${1:-}"
+case "$site" in
+  karaoke|violetina|meemoo|flight-control) ;;
+  *) echo "docs-publish: invalid site '$site'" >&2; exit 2 ;;
+esac
+
+src="/home/tina/wiki-sites/${site}/public/"
+[ -s "${src}index.html" ] || { echo "docs-publish: no built site at ${src} (build first)" >&2; exit 1; }
+
+install -d -m 755 "/srv/docs/docs-${site}"
+exec rsync -a --delete "${src}" "/srv/docs/docs-${site}/"

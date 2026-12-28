@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily backup of the in-cluster karaoke Postgres into host DB karaoke_k8s
+
+[Timer]
+OnCalendar=*-*-* 04:30:00
+Persistent=true
+RandomizedDelaySec=600
+
+[Install]
+WantedBy=timers.target

@@ -31,7 +31,8 @@ CREATE TABLE IF NOT EXISTS lyrics (
     kind            TEXT NOT NULL DEFAULT 'approved',
     source          TEXT,
     synced_lyrics   TEXT,
-    plain_lyrics    TEXT
+    plain_lyrics    TEXT,
+    media_type      TEXT NOT NULL DEFAULT 'audio'
 );
 
 CREATE TABLE IF NOT EXISTS lyric_gaps (
@@ -94,10 +95,11 @@ CREATE TABLE IF NOT EXISTS track_analysis (
 );
 
 CREATE TABLE IF NOT EXISTS track_sync_offsets (
-    track_id    INTEGER PRIMARY KEY REFERENCES tracks(track_id) ON DELETE CASCADE,
+    track_id    INTEGER NOT NULL REFERENCES tracks(track_id) ON DELETE CASCADE,
     offset_s    REAL NOT NULL,
     updated_at  DOUBLE PRECISION NOT NULL,
-    mode        TEXT NOT NULL DEFAULT ''
+    mode        TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (track_id, mode)
 );
 
 CREATE TABLE IF NOT EXISTS spotify_lookups (
@@ -348,6 +350,17 @@ CREATE INDEX IF NOT EXISTS idx_events_aggregate ON events (aggregate_type, aggre
 CREATE INDEX IF NOT EXISTS idx_events_type_created ON events (event_type, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_events_created ON events (created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_events_unpublished ON events (seq) WHERE published_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS opensearch_snapshots (
+    index_name  TEXT NOT NULL,
+    doc_id      TEXT NOT NULL,
+    track_id    INTEGER,
+    body        JSONB NOT NULL,
+    updated_at  DOUBLE PRECISION NOT NULL,
+    PRIMARY KEY (index_name, doc_id)
+);
+CREATE INDEX IF NOT EXISTS idx_opensearch_snapshots_track ON opensearch_snapshots (track_id);
+CREATE INDEX IF NOT EXISTS idx_opensearch_snapshots_index ON opensearch_snapshots (index_name);
 """
 
 TABLES = [

@@ -1,0 +1,15 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# External Secrets Operator via the upstream Helm chart (pinned), same mechanism as OpenSearch.
+# Requires `kubectl kustomize --enable-helm`. Pulled charts land in ./charts (gitignored).
+# The store that points it at the local OpenBao is a separate app (../external-secrets-store): its CRDs must exist first.
+resources:
+  - namespace.yaml
+helmCharts:
+  - name: external-secrets
+    repo: https://charts.external-secrets.io
+    version: 2.13.0
+    releaseName: external-secrets
+    namespace: external-secrets
+    valuesFile: values.yaml

@@ -5,16 +5,16 @@
 # one task and no coordination between them is needed.
 Description=Karaoke post-processing worker %i (key/BPM analysis + word-timing upgrades)
 Documentation=file:///home/tina/karaoke/docs/howto-post-processing.md
-After=network-online.target karaoke-mq-forward.service
+After=network-online.target
 Wants=network-online.target
-Requires=karaoke-mq-forward.service
 PartOf=karaoke.target
 
 [Service]
 Type=simple
 WorkingDirectory=/home/tina/karaoke
 Environment=PYTHONPATH=/home/tina/karaoke/src
-Environment=RABBITMQ_HOST=localhost
+Environment=RABBITMQ_HOST=mq.active.karaoke.internal
+Environment=RABBITMQ_PORT=30567
 # Pull YouTube cookies from Chrome so downloads/captions authenticate as you.
 Environment=KARAOKE_COOKIES_FROM_BROWSER=chrome
 # Analysis is librosa/numpy, which spawn their own thread pools. Left alone,

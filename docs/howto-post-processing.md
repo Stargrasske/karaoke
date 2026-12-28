@@ -65,6 +65,9 @@ print('track_id:', tid, 'needs:', needs_postprocessing(tid, conn))
 > available. To force word timing on a caption-less track, transcribe it with Whisper
 > instead (see `karaoke --youtube <url> --download --force-transcribe`).
 
+The chain also computes the music video's lyrics offset against the audio upload; see
+[Audio vs video lyrics sync](av-sync.md).
+
 ---
 
 ## Architecture
@@ -80,13 +83,15 @@ print('track_id:', tid, 'needs:', needs_postprocessing(tid, conn))
                                      • upgrade word timings     ─► lyrics (Enhanced LRC)
                                                    │
                                                    ▼
-                                            SQLite (~/.local/share/karaoke)
+                                            PostgreSQL (KARAOKE_PG_URL)
 ```
 
-**Why the worker runs on the host (not in-cluster):** it needs the local SQLite DB, the
-YouTube audio cache, and the heavy analysis stack (essentia/librosa/whisper/yt-dlp) —
-none of which belong in the slim API container image. Only the stateless **RabbitMQ
-broker** runs in kind.
+**Why the worker runs on the host (not in the slim API container):** it needs
+access to the downloaded audio cache and the heavy analysis stack
+(essentia/librosa/Whisper/yt-dlp), plus a PostgreSQL connection through
+`KARAOKE_PG_URL`. Database connectivity is not tied to a SQLite file. RabbitMQ
+runs in kind; other cluster services are documented in the
+[platform topology](platform-services.md).
 
 Key modules:
 - `src/karaoke/postprocess_queue.py` — `needs_postprocessing()` (gap detection),
@@ -94,15 +99,13 @@ Key modules:
   `KARAOKE_ORCHESTRATOR=legacy` keeps the old pika path available).
 - `src/karaoke/celery_app.py` — Celery app configuration (RabbitMQ broker, queue
   name `karaoke-postprocess-celery`).
-- `src/karaoke/tasks.py` — Celery task wrapper. Phase 1 deliberately calls the proven
-  `postprocess_worker.process_task()` so behaviour stays unchanged while Celery adds
 - `src/karaoke/tasks.py` — **Celery orchestrator task** (`postprocess_track`), which
   chains together the granular sub-tasks for downloading audio, analyzing, syncing
   lyrics, and rebuilding vectors. Also includes the individual sub-tasks.
 - `src/karaoke/postprocess_worker.py` — Reusable **core logic functions** (`run_download_logic`,
   `run_analysis_logic`, `run_timings_logic`, `run_sync_logic`, `run_vectors_logic`)
   called by the Celery tasks. The legacy pika consumer has been removed.
-- `scripts/enqueue_postprocess.py` — bulk backfill from SQLite.
+- `scripts/enqueue_postprocess.py` — bulk backfill from PostgreSQL.
 - `deploy/k8s/rabbitmq.yaml` — broker Deployment + NodePort Service.
 
 ---
@@ -121,7 +124,7 @@ recreate, which would destroy OpenSearch), so we port-forward instead:
 ```bash
 make mq-port-forward     # localhost:5672 (AMQP) + 15672 (management UI)
 ```
-Leave this running. Management UI: http://localhost:15672 (guest/guest).
+Leave this running. Management UI: http://mq.active.karaoke.internal:30156/ (login `karaoke`, password in OpenBao `kv-work/karaoke/rabbitmq`; there is no `guest` user).
 
 ### 3. Run the worker
 ```bash
@@ -131,6 +134,54 @@ It starts a Celery worker on queue `karaoke-postprocess-celery` and processes ta
 as they arrive. Keep it running while you use the app. For real use, prefer
 `make systemd-up`: it starts `karaoke-celery-worker.service`, capped by
 `karaoke-postprocess.slice` so analysis does not starve playback.
+
+Two steps run on their own queues and workers, so a slow one never sits in
+front of the fast steps of the next song:
+
+| Queue | Worker | Runs |
+|---|---|---|
+| `karaoke-postprocess-celery` | `karaoke-celery-worker` (4 processes) | resolve, download, analysis, harmony, artist, year, vectors, finish |
+| `karaoke-sync` | `karaoke-celery-sync` (2 processes, 3 threads each) | Whisper lyric sync (`make celery-sync-worker`) |
+| `karaoke-clap` | `karaoke-celery-clap` (4 processes, each with its own model copy) | CLAP timbre embedding, CLAP genre label, and mood |
+
+If `karaoke-celery-sync` is down, lyric sync waits in its queue and the rest of
+the chain waits behind it; nothing else is held up.
+
+The **artist** step (`resolve_artist`, before vectors so the search document
+carries the artist's genres) links the song to its MusicBrainz artists:
+
+- An artist string resolved before is linked instantly, with no request.
+- A new string is resolved through this very song, and its genres are
+  rewritten from MusicBrainz votes. Artists stored for the first time also get
+  their Wikidata facts and a `karaoke-artists` document.
+- A string MusicBrainz had nothing for (`unmatched`) or was too busy to answer
+  (`failed`) is left to `make artists`, and is not pending. That way a
+  library-wide enqueue can never turn into thousands of lookups.
+- The step never retries and never fails the chain. MusicBrainz requests are
+  paced machine-wide through a lock file, so four workers and a running
+  `make artists` together stay within one request a second.
+
+The **year** step (`resolve_year`, right after `resolve_artist` so the search document carries
+`year`) finds the track's release year, one MusicBrainz request per *album*:
+
+- An album already in `album_release` costs nothing; its tracks get the stored year.
+- Live and compilation albums are ruled out by name (no request) or by MusicBrainz secondary
+  type, and get no album year. A year written in the title (`(2004)`) is used instead; a
+  remaster or remix year (`(2021 Remaster)`) is kept only as a last-resort fallback.
+- A year written in the *album name* ("Intégrale #3 (1947)", "Beatport Top 100 June 2015";
+  a range like "1949-1966" gives its first year; live albums excluded) is used as a hint when
+  nothing better exists.
+- An unreachable MusicBrainz stores nothing, so the album is tried again next time.
+- `scripts/backfill_release_years.py` fills the existing library (resumable, about 1.05 s per
+  album; run it as a transient `systemd-run --user` unit).
+- `scripts/backfill_release_years.py --recordings` is an opt-in second pass for tracks still
+  without a year (compilation, no-match or no album): one recording search per track, taking the
+  earliest first-release-date of the song's non-live recordings. Outcomes are stored in
+  `recording_year_lookup` and never repeated. The chain does not do this per track, so a
+  library-wide enqueue can never turn into thousands of lookups.
+
+Source priority when several exist: `album` > `recording` > `title` > `album-name` >
+`title-remaster`; a better source always replaces a worse one, never the reverse.
 
 ### 3b. Run the dashboard
 
@@ -197,7 +248,7 @@ forwarded alongside AMQP by `make mq-port-forward` / `karaoke-mq-forward.service
 | Variable | Default | Purpose |
 |---|---|---|
 | `RABBITMQ_HOST` | `localhost` | Broker host for publisher + worker. |
-| `RABBITMQ_USER` / `RABBITMQ_PASS` | `guest` / `guest` | Broker credentials. |
+| `RABBITMQ_USER` / `RABBITMQ_PASS` | *(from OpenBao)* | Broker credentials. The systemd services get them from `kv-work/karaoke/rabbitmq` via `bao-karaoke-env.service` (see [Secrets](platform-services.md#secrets-openbao)). The code still falls back to `guest` when unset, which the broker no longer accepts. |
 | `KARAOKE_ORCHESTRATOR` | `celery` | `celery` (default) publishes Celery tasks; `legacy` uses the old pika queue. |
 | `KARAOKE_CELERY_POSTPROCESS_QUEUE` | `karaoke-postprocess-celery` | Celery queue name for post-processing tasks. |
 | `CELERY_BROKER_URL` | *(derived from RabbitMQ env)* | Full Celery broker URL override. |
@@ -229,6 +280,41 @@ is retained. Use Whisper (`--force-transcribe`) if you need word timing anyway.
 If the broker is unreachable, `enqueue_if_needed()` is a deliberate no-op (so the TUI
 never blocks/crashes). Start `make mq-port-forward` first. Confirm reachability:
 `(echo > /dev/tcp/localhost/5672) && echo ok`.
+
+### Whisper sync redelivered in a loop / worker dies with `PRECONDITION_FAILED`
+RabbitMQ closes a channel whose message stays unacknowledged longer than its
+consumer timeout (30 min). With `task_acks_late=True`, a Whisper sync on a long
+track under load outran it: the worker died and the message was redelivered —
+to run Whisper from the start again (six copies of one instrumental, 2026-10-18).
+`sync_lyrics` is therefore acknowledged on receipt (`acks_late=False`); the rest
+of the chain keeps late acks. A sync lost to a crash is re-queued by the next
+playback or backfill.
+
+### A song whose sync can't succeed keeps being re-synced
+It shouldn't any more: a sync that gives up deterministically (duration cap, no
+timings, no line anchored on a heard word) is remembered in `sync_failures`
+with a hash of the lyrics, and `needs_postprocessing` stops reporting `sync`
+for that track until its lyrics change. Typical case: instrumentals with
+mis-attached lyrics.
+
+### Redoing a step that is already done
+`needs_postprocessing` only reports what is *missing*. To redo something, pass
+named steps — they run even when done:
+`publish_postprocess_task(artist, title, full=True, steps=["chords", "mood"])`.
+The TUI's `P` does exactly that for the playing song (chords, and the mood
+timeline that reads them).
+
+### Mood timeline backfill
+`scripts/backfill_moods.py --limit 0` re-analyses every track without a current
+`MOOD_VERSION` timeline (resumable: done rows are skipped). One process uses
+about 2.5 cores; to go faster run shards — split the remaining ids into N lists
+and give each process its own `--track-id` list (two copies of the plain
+command would work through the same songs). Run them in
+`karaoke-postprocess.slice`, and mind its caps (`CPUQuota=600%`,
+`MemoryHigh=8G`): shards beyond the quota only share the same six cores, and
+over `MemoryHigh` they swap. Raise it for the session only:
+`systemctl --user set-property --runtime karaoke-postprocess.slice CPUQuota=1200% MemoryHigh=14G MemoryMax=18G`
+(reverts at reboot). Re-run `make smart-playlists PUSH=1` afterwards.
 
 ### Queue lost after a broker restart
 Expected — it's non-durable by design. Rebuild it: `make postprocess-enqueue-all`.

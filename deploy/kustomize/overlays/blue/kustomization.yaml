@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+# Combined BLUE overlay: legacy cluster, bases only (no snapshot/nodeport
+# components until the cluster is recreated green-style).
+resources:
+  - karaoke
+  - argo-events
+  - opensearch
+  - opensearch-dashboards
+  - external-secrets
+  - external-secrets-store
+  - gateway

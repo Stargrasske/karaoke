@@ -8,15 +8,25 @@ legacy pika worker cannot consume an incompatible protocol body.
 from __future__ import annotations
 
 import os
+import time
 from pathlib import Path
 from urllib.parse import quote
 
 from celery import Celery
+from celery.signals import task_success
 
 from .config import settings
+from .logger import log
 
 POSTPROCESS_QUEUE = os.environ.get(
     "KARAOKE_CELERY_POSTPROCESS_QUEUE", "karaoke-postprocess-celery")
+#: CLAP embedding gets its own queue and a one-process worker
+#: (karaoke-celery-clap.service): the model is ~1 GB per process.
+CLAP_QUEUE = os.environ.get("KARAOKE_CELERY_CLAP_QUEUE", "karaoke-clap")
+#: Whisper lyric sync gets its own queue and worker (karaoke-celery-sync.service).
+#: One sync is 10-40 minutes of CPU; sharing the FIFO with the fast steps put a
+#: wall of them in front of every new song and kept all six slots busy.
+SYNC_QUEUE = os.environ.get("KARAOKE_CELERY_SYNC_QUEUE", "karaoke-sync")
 
 
 def broker_url() -> str:
@@ -56,6 +66,11 @@ app.conf.update(
     task_default_queue=POSTPROCESS_QUEUE,
     task_queues=(
         Queue(POSTPROCESS_QUEUE, queue_arguments={'x-max-priority': 10}),
+        # Its own routing key. Without one kombu bound this queue to the
+        # default exchange with the *postprocess* key, so every postprocess
+        # message was also copied here and the CLAP worker ran it too.
+        Queue(CLAP_QUEUE, routing_key=CLAP_QUEUE),
+        Queue(SYNC_QUEUE, routing_key=SYNC_QUEUE),
     ),
     task_acks_late=True,
     task_reject_on_worker_lost=True,
@@ -68,9 +83,38 @@ app.conf.update(
     worker_prefetch_multiplier=1,
     task_routes={
         "karaoke.tasks.postprocess_track": {"queue": POSTPROCESS_QUEUE},
+        "karaoke.tasks.embed_clap": {"queue": CLAP_QUEUE},
+        "karaoke.tasks.sync_lyrics": {"queue": SYNC_QUEUE},
     },
     timezone="UTC",
 )
 
 # Import task module after app creation so decorators bind to this app.
 app.autodiscover_tasks(["karaoke"])
+
+
+#: Routing key of the flat success event below. The Argo Events EventSource binds ``task.#`` on the ``celeryev`` exchange.
+SUCCESS_EVENT_KEY = "task.succeeded"
+
+
+def success_event(task_name: str, task_id: str, now: float | None = None) -> dict:
+    """The flat event the Argo Events sensor and ``karaoke.events`` expect: name / uuid / state / timestamp.
+
+    Celery's own task events cannot feed the sensor: ``task-received``/``-started``/``-succeeded`` arrive batched in a JSON
+    array on ``task.multi`` and only ``task-received`` carries the task name, so the sensor's ``body.name`` filter never
+    matched a real succeeded task. This is the one event it was designed around.
+    """
+    return {"name": task_name, "uuid": task_id, "state": "SUCCESS", "timestamp": time.time() if now is None else now,
+            "type": "task-succeeded"}
+
+
+@task_success.connect
+def announce_success(sender=None, **_kwargs) -> None:
+    """On every successful task, publish :func:`success_event` to the ``celeryev`` exchange (best effort: a broker hiccup
+    must never fail or retry the task that just succeeded)."""
+    try:
+        event = success_event(sender.name, sender.request.id)
+        with app.producer_or_acquire() as producer:
+            producer.publish(event, exchange="celeryev", routing_key=SUCCESS_EVENT_KEY, serializer="json", retry=False)
+    except Exception:  # noqa: BLE001
+        log.debug("success event not published", exc_info=True)

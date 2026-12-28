@@ -9,9 +9,14 @@ PartOf=karaoke.target
 Type=simple
 WorkingDirectory=/home/tina/karaoke
 Environment=PYTHONPATH=/home/tina/karaoke/src
-ExecStart=/home/tina/karaoke/.venv/bin/python -m karaoke.mcp_server --host 0.0.0.0 --port 8888
+# Loopback only: local agents use localhost:8888 and Obot reaches it through
+# the outbound `obot tunnel` (karaoke-obot-tunnel.service), not the bridge IP.
+ExecStart=/home/tina/karaoke/.venv/bin/python -m karaoke.mcp_server --host 127.0.0.1 --port 8888
 Restart=on-failure
 RestartSec=3
+# SSE/streamable clients never close on their own; without this uvicorn waits the
+# full 90s default before SIGKILL on every restart.
+TimeoutStopSec=5
 ExecStartPost=/bin/sh -c 'for i in $(seq 1 30); do curl -fsS -I http://127.0.0.1:8888/sse >/dev/null 2>&1 && exit 0; sleep 1; done; exit 1'
 SyslogIdentifier=karaoke-mcp
 

@@ -1,0 +1,11 @@
+[Unit]
+Description=Backup the in-cluster karaoke Postgres into host DB karaoke_k8s
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+# Resolve the active cluster context from the switch state file (default blue).
+Environment=PATH=/home/tina/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/bin/bash -lc 'ctx=$(sed -n "s/^context=//p" "$HOME/.config/karaoke/active-cluster" 2>/dev/null || echo kind-karaoke-green); exec bash /home/tina/karaoke/scripts/kind_bg/pg_backup.sh "$ctx"'
+Nice=10

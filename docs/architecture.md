@@ -54,7 +54,7 @@ flowchart LR
 | `embed` | Lazily loads the sentence-transformer model and creates normalized vectors. |
 | `osclient` | Creates the OpenSearch client and ensures the `tracks` index/mapping exists. |
 | `search` | Runs semantic, keyword and exact cache lookups. |
-| `localcache` | Cluster-independent PostgreSQL store: lyrics cache, track metadata, analysis, play/discovery stats. |
+| `localcache` | PostgreSQL store for lyrics cache, track metadata, analysis, play/discovery stats. The `karaoke-api` in kind has its own Postgres; desktop tooling and Celery use the host Postgres. |
 | `identify` | Resolves songs from files, queries or live songrec matches. |
 | `youtube` | Resolves a SongRef from a YouTube URL (yt-dlp metadata + smart title parser). |
 | `whisper_sync` | Transcribes local audio into approximate LRC when LRCLIB has no synced lyrics. |
@@ -149,7 +149,11 @@ flowchart TD
 
 ## Deployment boundary
 
-OpenSearch runs locally on a kind cluster and is exposed to the host at `http://localhost:9200` by default. The CLI stays on the host, which keeps audio devices, Spotify credentials and terminal rendering outside Kubernetes.
+Since 2026-11-28 there are **two** kind clusters: blue (`kind-karaoke`, node `172.30.0.11`, idle standby) and green (`kind-karaoke-green`, node `172.30.0.12`, active). Host clients reach the active one through dnsmasq `*.active.karaoke.internal` names on fixed-IP NodePorts — `os.active` :30920, `mq.active` :30567, `api.active` :30800, `dash.active` :30601 — not through `localhost:9200` or kubectl port-forward units. The CLI, audio devices, Spotify credentials and terminal rendering stay on the host.
+
+- **In the active cluster:** OpenSearch (one node, derived indices), RabbitMQ, Argo Events and the read-only `karaoke-api` with its own `postgres:18-alpine`. Argo CD core in each cluster manages only that cluster. Obot/obot-mcp are single-instance (the tunnel token can register only one tunnel) and were cut over to green on 2026-11-29 with `scripts/kind_bg/migrate_obot.sh`; the blue deployments are scaled to 0 until blue retires.
+- **On the host:** desktop tooling, Celery workers and the MCP server use the host Postgres `karaoke`, which was the seed source for the cluster DB. The in-cluster DB is backed up daily to the separate host DB `karaoke_k8s` by `karaoke-k8s-pgbackup.timer`.
+- **Backups:** the single-node OpenSearch can be corrupted or wiped, so audio-derived indices are copied into Postgres (`vector_backup`) and a portable JSONL.gz, and whole indices are dumped by `os_dump.py` for blue/green switches. See [Blue/green kind upgrade](howto-blue-green-kind-upgrade.md).
 
 ```mermaid
 flowchart TB
@@ -157,13 +161,26 @@ flowchart TB
         CLI[karaoke / lyricsearch / music-index]
         Auth[~/.hermes/auth.json\nSpotify refresh token]
         Audio[PipeWire/Pulse sources\nmic + monitor]
+        OSName[os.active.karaoke.internal:30920]
+        MQName[mq.active.karaoke.internal:30567]
+        HostPG[(host Postgres karaoke)]
+        BackupPG[(host Postgres karaoke_k8s)]
     end
 
-    subgraph Kind[kind-karaoke cluster]
-        OS[(OpenSearch single node\nDISABLE_SECURITY_PLUGIN=true\nlocal dev only)]
+    subgraph Kind["Active kind cluster (green)"]
+        OS[(OpenSearch single node\nderived indices)]
+        RMQ[RabbitMQ]
+        API[karaoke-api read-only]
+        PG[(in-cluster Postgres 18)]
     end
 
-    CLI -->|localhost:9200| OS
+    CLI --> OSName --> OS
+    CLI --> MQName --> RMQ
     CLI --> Auth
     CLI --> Audio
+    API --> PG
+    PG -->|nightly pg_backup.sh| BackupPG
+    OS -->|os_dump + vector_backup| HostPG
 ```
+
+Switch and rollback are DNS-based (`scripts/kind_bg/switch.sh`, `rollback.sh`); a 2026-11-29 DNS-only drill flipped green → blue → green without copying data.

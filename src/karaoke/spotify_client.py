@@ -244,34 +244,40 @@ class SpotifyClient:
         return None
 
     def find_playlist(self, name: str) -> Optional[str]:
-        """Return the id of the user's playlist with this exact name, if any.
-
-        Lets a rebuild target the existing playlist instead of creating a
-        duplicate every run.
-        """
+        """Return the id of the user's playlist matching name (exact or case-insensitive partial)."""
         url: Optional[str] = f"{_API}/me/playlists?limit=50"
+        candidate_id: Optional[str] = None
+        target = name.strip().lower()
+
         while url:
             r = requests.get(url, headers=self._headers(), timeout=10)
             if r.status_code != 200:
-                return None
+                return candidate_id
             data = r.json()
             for pl in data.get("items") or []:
-                if (pl.get("name") or "") == name:
+                pl_name = (pl.get("name") or "").strip().lower()
+                if pl_name == target:
                     return pl.get("id")
+                if target in pl_name and not candidate_id:
+                    candidate_id = pl.get("id")
             url = data.get("next")
-        return None
+        return candidate_id
 
     def playlist_track_uris(self, playlist_id: str) -> list[str]:
         """Return every track URI already in a playlist (paged)."""
         uris: list[str] = []
-        url: Optional[str] = f"{_API}/playlists/{playlist_id}/tracks?limit=100"
+        url: Optional[str] = f"{_API}/playlists/{playlist_id}/items?limit=100"
         while url:
             r = requests.get(url, headers=self._headers(), timeout=15)
+            if r.status_code == 404:
+                url = f"{_API}/playlists/{playlist_id}/tracks?limit=100"
+                r = requests.get(url, headers=self._headers(), timeout=15)
             if r.status_code != 200:
                 break
             data = r.json()
             for item in data.get("items") or []:
-                uri = ((item.get("track") or {}).get("uri") or "")
+                track_obj = item.get("item") or item.get("track") or {}
+                uri = track_obj.get("uri") or ""
                 if uri:
                     uris.append(uri)
             url = data.get("next")

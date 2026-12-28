@@ -10,6 +10,8 @@ Type=simple
 WorkingDirectory=/home/tina/karaoke
 Environment=PYTHONPATH=/home/tina/karaoke/src
 Environment=KARAOKE_API_PORT=8000
+# Loopback only; nothing outside the host talks to the API.
+Environment=KARAOKE_API_HOST=127.0.0.1
 ExecStart=/home/tina/karaoke/.venv/bin/python -m karaoke.api
 Restart=on-failure
 RestartSec=3

@@ -16,6 +16,12 @@ spec:
             type: string
             value:
               - "karaoke.tasks.*"
+          # Only the flat success event the worker publishes (karaoke.celery_app.announce_success). Celery's own
+          # task events are batched arrays / lack name+state, so they are dropped here instead of failing the trigger.
+          - path: body.state
+            type: string
+            value:
+              - "SUCCESS"
   triggers:
     # Index every succeeded karaoke Celery task into an OpenSearch
     # `karaoke-events` document. This is the real side effect: the cluster
@@ -35,6 +41,14 @@ spec:
           method: POST
           headers:
             Content-Type: application/json
+          # login role `sensor` (writes karaoke-events only); Secret from the ExternalSecret opensearch-sensor
+          basicAuth:
+            username:
+              name: opensearch-sensor
+              key: username
+            password:
+              name: opensearch-sensor
+              key: password
           payload:
             - src:
                 dependencyName: celery-task-event

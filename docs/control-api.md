@@ -44,6 +44,34 @@ GET  /api/logs/errors             recent exception & error log lines
 
 `POST /api/workers/scale` manages `karaoke-postprocess@1..6.service` user units dynamically via `systemctl --user`.
 
+## Web views & live displays
+
+```
+GET /tv                  full-screen live stage prompter for TV
+GET /mood                sound & vibe-reactive visualizer
+GET /captions            live Dutch auto-captions for desktop audio (cycling/broadcast)
+GET /api/captions/stream SSE stream of live transcribed auto-captions
+GET /api/stage/stream    SSE stream of live playback, lyrics & rhythm
+```
+
+### Live Mood & Stage Visualizer (`/mood`)
+
+`GET /mood` renders a responsive, sound- and vibe-reactive visual canvas synchronized to playback:
+
+- **Mood Timeline & Valence/Arousal Mapping**:
+  Evaluates 10-second windows positioned on the valence $\times$ arousal plane.
+  - **Arousal**: Extracted from CLAP audio embeddings (calibrated against the library baseline) combined with relative loudness dynamics (dB relative to track median).
+  - **Valence**: Extracted primarily from lyric semantic embeddings against tone prompts; for instrumentals, valence falls back to acoustic CLAP embeddings.
+  - **Smoothing & Stability**: Employs a 3-window moving average, hysteresis, and a 30-second minimum segment constraint to prevent jitter.
+  - **Borderliners**: Stretches within 0.15 of an axis boundary are labeled with dual moods (e.g. `SAD <-> TENDER`, `TENDER <-> HAPPY`).
+  - **Fallback Hierarchy**: Playhead timeline segment $\rightarrow$ active lyric line sentiment $\rightarrow$ room-mic caption words $\rightarrow$ overall track lyric mood (cached). Loudness never triggers anger.
+- **Harmonic Chord Overlay**:
+  Displays real-time chord symbols, active Roman numerals relative to the key tonic, and upcoming chord predictions with animated pop transitions.
+- **Duration / Edit Guard**:
+  Compares active player position and track duration against analysed audio files ($5.0\text{s}$ or $5\%$ threshold). Suppresses out-of-sync chord overlays when streaming alternate video cuts containing spoken intros or sketches.
+
+See [Live auto-captions](live-captions.md) for details on desktop PipeWire capture and Whisper transcription.
+
 ## Player controls (MPRIS)
 
 ```
@@ -54,6 +82,8 @@ POST /api/players/pause          pause (never resumes)  body: {"player": "<name>
 POST /api/players/next           next track             body: {"player": "<name>"?}
 POST /api/players/previous       previous track         body: {"player": "<name>"?}
 POST /api/players/seek           relative seek          body: {"offset_s": 5.0, "player": "<name>"?}
+GET  /api/players/queue          inspect active YouTube Music browser queue over CDP
+POST /api/players/queue          enqueue video ID into browser queue over CDP  body: {"video_id": "...", "position": "next"|"end"}
 ```
 
 `player` is optional everywhere: omit it and playerctl targets the player that is
@@ -94,7 +124,7 @@ Pipeline per file (`karaoke.folder_scan.scan_and_ingest_folder`):
    (`clap_vector.embed_audio`), zero-shot genre (`genre.classify`).
 4. **Resolve** YouTube (`youtube.search` + `source_select.select_best_source`)
    and Spotify (`SpotifyClient.search_track`).
-5. **Ingest** into SQLite (`tracks`, `sources`, `lyrics`, `track_analysis`,
+5. **Ingest** into PostgreSQL (`tracks`, `sources`, `lyrics`, `track_analysis`,
    `track_analysis_history`, `track_genre`). `sources` accumulates local,
    YouTube/YT Music, and Spotify rows; it does not replace existing sources.
 
@@ -180,10 +210,11 @@ The TUI (`karaoke.tui.KaraokeTui`) routes player controls (play/pause, next,
 previous, seek) and record start/stop through this client; a web UI does the
 same over HTTP with no new backend code.
 
-Also ported onto `ApiClient` (HTTP-first, SQLite/in-process fallback):
+Also ported onto `ApiClient` (HTTP-first, PostgreSQL/in-process fallback):
 
 - `karaoke.browse.KaraokeBrowser` — track listing (`list_tracks`) and playback (`play`).
-- `karaoke-stats` (`cli.stats_main`) — reads `GET /api/stats?limit=&days=`.
+- `make stats` (`cli.stats_main`) — reads `GET /api/stats?limit=&days=`. The parser
+  name is `karaoke-stats`; no standalone entry point is currently installed.
 - `karaoke-recording --analyse/--discard` (`recording_worker.recording_main`) —
   mutating actions go through `record_analyse` / `record_discard_audio`.
 

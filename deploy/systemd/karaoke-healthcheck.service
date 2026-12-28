@@ -8,5 +8,5 @@ WorkingDirectory=/home/tina/karaoke
 Environment=PYTHONPATH=/home/tina/karaoke/src
 # Non-zero exit marks the unit failed, so `systemctl --user is-failed` and the
 # journal both surface an unhealthy platform.
-ExecStart=/home/tina/karaoke/.venv/bin/python /home/tina/karaoke/scripts/healthcheck.py
+ExecStart=/bin/bash /home/tina/karaoke/scripts/kind_bg/health_active.sh
 SyslogIdentifier=karaoke-healthcheck

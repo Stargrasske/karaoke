@@ -51,6 +51,7 @@ CREATE TABLE IF NOT EXISTS lyrics (
     source          TEXT, -- lrclib | youtube_caption | whisper | user_submitted
     synced_lyrics   TEXT,
     plain_lyrics    TEXT,
+    media_type      TEXT NOT NULL DEFAULT 'audio',
     FOREIGN KEY(track_id) REFERENCES tracks(track_id)
 );
 
@@ -75,7 +76,8 @@ CREATE TABLE IF NOT EXISTS recordings (
     status       TEXT NOT NULL DEFAULT 'recording',
                  -- recording | complete | analysed | discarded | failed
     keep_audio   INTEGER NOT NULL DEFAULT 0,
-    note         TEXT
+    note         TEXT,
+    pid          INTEGER          -- process capturing it, while recording
 );
 
 CREATE TABLE IF NOT EXISTS recording_marks (
@@ -118,13 +120,14 @@ CREATE TABLE IF NOT EXISTS spotify_lookups (
 );
 
 CREATE TABLE IF NOT EXISTS track_sync_offsets (
-    track_id    INTEGER PRIMARY KEY,
+    track_id    INTEGER NOT NULL,
     offset_s    REAL NOT NULL,
     updated_at  REAL NOT NULL,
     -- Which clock the offset was tuned against: 'radio' (dead-reckoned from
     -- songrec, carries DEFAULT_LEAD_S) or 'player' (MPRIS position, no lead).
     -- An offset is only valid for its own clock; see offset_mode().
     mode        TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (track_id, mode),
     FOREIGN KEY(track_id) REFERENCES tracks(track_id)
 );
 
@@ -241,6 +244,10 @@ def normalize_gap_metadata(artist: str, title: str) -> Optional[tuple[str, str]]
     t = clean_page_title(title or "")
     if not a or not t:
         return None
+    if a.lower() == "karaoke" and t.lower() == "idle":
+        return None
+    if "het archief voor onderwijs" in t.lower():
+        return None
     # YouTube titles repeat the artist ("Red Hot Chili Peppers - Suck My Kiss"),
     # which LRCLIB's exact endpoint cannot match. Drop the redundant prefix.
     prefix = re.match(rf"^{re.escape(a)}\s*[-–—:]\s*(?P<rest>.+)$", t, re.I)
@@ -284,7 +291,8 @@ def ensure_recording_tables(conn: Connection) -> None:
             dir          TEXT NOT NULL,
             status       TEXT NOT NULL DEFAULT 'recording',
             keep_audio   INTEGER NOT NULL DEFAULT 0,
-            note         TEXT
+            note         TEXT,
+            pid          INTEGER
         );
         CREATE TABLE IF NOT EXISTS recording_marks (
             mark_id      SERIAL PRIMARY KEY,
@@ -529,15 +537,16 @@ def ensure_genre_table(conn: Connection) -> None:
 
 def record_genre(track_id: int, verdict: Any, conn: Connection, *,
                  method: str = "clap-zero-shot") -> bool:
-    """Store a track's genre label. Returns whether anything was written.
-
-    A None verdict writes nothing rather than storing an "unknown" row: the
-    absence of a label and a label saying "unknown" read the same to a query
-    but mean different things to a re-run, which should retry the first and
-    leave the second alone.
+    """Store a track's genre label (or explicit lack of one). Returns whether anything was written.
+    
+    A None verdict writes a blank row so we know we explicitly tried and
+    failed to find a confident label, preventing infinite retry loops.
     """
-    if verdict is None or not getattr(verdict, "genre", ""):
-        return False
+    genre = getattr(verdict, "genre", "") if verdict else ""
+    score = getattr(verdict, "score", 0.0) if verdict else 0.0
+    runner_up = getattr(verdict, "runner_up", "") if verdict else ""
+    runner_up_score = getattr(verdict, "runner_up_score", 0.0) if verdict else 0.0
+
     conn.execute(
         """
         INSERT INTO track_genre (track_id, genre, score, runner_up,
@@ -551,8 +560,7 @@ def record_genre(track_id: int, verdict: Any, conn: Connection, *,
             method          = excluded.method,
             labelled_at     = excluded.labelled_at
         """,
-        (track_id, verdict.genre, verdict.score, verdict.runner_up,
-         verdict.runner_up_score, method, time.time()),
+        (track_id, genre, score, runner_up, runner_up_score, method, time.time()),
     )
     conn.commit()
     return True
@@ -958,44 +966,112 @@ def is_album_upload(duration) -> bool:
 def offset_mode(mode: str) -> str:
     """Collapse a detection mode to the clock its sync offset belongs to.
 
-    Radio dead-reckons the playhead from songrec and adds ``DEFAULT_LEAD_S`` to
-    cover the listening latency; every other mode reads an MPRIS position with
-    no such lead. An offset tuned against one clock is wrong by roughly that
-    lead on the other, so the two are stored and matched separately. Modes that
-    share the MPRIS position (scan, spotify, listen) share an offset.
+    - "radio": dead-reckoned playhead from songrec (carries DEFAULT_LEAD_S).
+    - "video": YouTube music video / live video with visual intro/outro offset.
+    - "audio": studio audio / album cut / Spotify / YT Music ATV.
+    - "player": generic desktop player.
     """
-    return "radio" if mode == "radio" else "player"
+    if mode == "radio":
+        return "radio"
+    if mode in ("video", "youtube_video", "scan_video"):
+        return "video"
+    if mode in ("audio", "youtube_audio", "scan_audio"):
+        return "audio"
+    return "player"
 
 
 def ensure_sync_offset_columns(conn: Connection) -> None:
-    """Add the ``mode`` column to databases created before it existed."""
-    cols = {r["name"] for r in conn.execute("SELECT column_name as name FROM information_schema.columns WHERE table_name = %s", ("track_sync_offsets",))}
-    if "mode" not in cols:
-        conn.execute("ALTER TABLE track_sync_offsets ADD COLUMN "
-                     "mode TEXT NOT NULL DEFAULT ''")
-        conn.commit()
+    """Add the ``mode`` column and update primary key to (track_id, mode) if needed."""
+    try:
+        cur = conn.cursor()
+        if getattr(conn, "_is_pg", True):
+            cur.execute("SELECT column_name as name FROM information_schema.columns WHERE table_name = 'track_sync_offsets'")
+            cols = {r["name"] for r in cur.fetchall()}
+            if cols and "mode" not in cols:
+                cur.execute("ALTER TABLE track_sync_offsets ADD COLUMN mode TEXT NOT NULL DEFAULT ''")
+            try:
+                cur.execute("""
+                    SELECT pg_get_constraintdef(c.oid) as condef
+                    FROM pg_constraint c
+                    JOIN pg_class t ON c.conrelid = t.oid
+                    WHERE t.relname = 'track_sync_offsets' AND c.contype = 'p'
+                """)
+                row = cur.fetchone()
+                pk_def = row["condef"] if row else ""
+                if pk_def and "track_id, mode" not in pk_def:
+                    cur.execute("ALTER TABLE track_sync_offsets DROP CONSTRAINT IF EXISTS track_sync_offsets_pkey")
+                    cur.execute("ALTER TABLE track_sync_offsets ADD PRIMARY KEY (track_id, mode)")
+            except Exception as e:
+                log.debug("ensure_sync_offset_columns constraint update skipped: %s", e)
+            conn.commit()
+    except Exception as exc:
+        log.debug("ensure_sync_offset_columns skipped/failed: %s", exc)
 
 
 def get_sync_offset(track_id: Optional[int], conn: Connection,
                     mode: Optional[str] = None) -> Optional[float]:
     """Return the saved lyric sync offset (seconds) for a track, or None.
 
-    When ``mode`` is given, an offset saved against a different clock is
-    ignored rather than misapplied — the caller then falls back to its default.
-    Rows predating the ``mode`` column store ``''`` and are honoured for any
-    mode: they cannot be attributed, and the alternative is silently discarding
-    tuning the user did by hand.
+    When ``mode`` is given, looks for an offset tuned for that mode/clock:
+    - If mode is 'video', prefers 'video', falls back to 'player' or ''
+    - If mode is 'audio', prefers 'audio', falls back to 'player' or ''
+    - If mode is 'radio', checks 'radio' or ''
     """
     if track_id is None:
         return None
-    row = conn.execute(
-        "SELECT offset_s, mode FROM track_sync_offsets WHERE track_id = %s",
-        (track_id,),
-    ).fetchone()
+
+    ensure_sync_offset_columns(conn)
+    target_mode = offset_mode(mode) if mode is not None else None
+    cur = conn.cursor()
+
+    if target_mode == "video":
+        cur.execute(
+            """
+            SELECT offset_s, mode FROM track_sync_offsets
+            WHERE track_id = %s AND mode IN ('video', 'player', '')
+            ORDER BY CASE mode WHEN 'video' THEN 1 WHEN 'player' THEN 2 ELSE 3 END
+            LIMIT 1
+            """,
+            (track_id,),
+        )
+    elif target_mode == "audio":
+        cur.execute(
+            """
+            SELECT offset_s, mode FROM track_sync_offsets
+            WHERE track_id = %s AND mode IN ('audio', 'player', '')
+            ORDER BY CASE mode WHEN 'audio' THEN 1 WHEN 'player' THEN 2 ELSE 3 END
+            LIMIT 1
+            """,
+            (track_id,),
+        )
+    elif target_mode == "radio":
+        cur.execute(
+            """
+            SELECT offset_s, mode FROM track_sync_offsets
+            WHERE track_id = %s AND mode IN ('radio', '')
+            ORDER BY CASE mode WHEN 'radio' THEN 1 ELSE 2 END
+            LIMIT 1
+            """,
+            (track_id,),
+        )
+    elif target_mode == "player":
+        cur.execute(
+            """
+            SELECT offset_s, mode FROM track_sync_offsets
+            WHERE track_id = %s AND mode IN ('player', 'audio', '')
+            ORDER BY CASE mode WHEN 'player' THEN 1 WHEN 'audio' THEN 2 ELSE 3 END
+            LIMIT 1
+            """,
+            (track_id,),
+        )
+    else:
+        cur.execute(
+            "SELECT offset_s, mode FROM track_sync_offsets WHERE track_id = %s LIMIT 1",
+            (track_id,),
+        )
+
+    row = cur.fetchone()
     if row is None:
-        return None
-    saved = row["mode"] or ""
-    if mode is not None and saved and saved != offset_mode(mode):
         return None
     return float(row["offset_s"])
 
@@ -1003,18 +1079,32 @@ def get_sync_offset(track_id: Optional[int], conn: Connection,
 def set_sync_offset(track_id: int, offset_s: float, conn: Connection,
                     mode: str = "") -> None:
     """Persist (upsert) the per-track lyric sync offset in seconds."""
-    conn.execute(
-        """
-        INSERT INTO track_sync_offsets (track_id, offset_s, updated_at, mode)
-        VALUES (%s, %s, %s, %s)
-        ON CONFLICT(track_id) DO UPDATE SET
-            offset_s = excluded.offset_s,
-            updated_at = excluded.updated_at,
-            mode = excluded.mode
-        """,
-        (track_id, float(offset_s), time.time(),
-         offset_mode(mode) if mode else ""),
-    )
+    ensure_sync_offset_columns(conn)
+    saved_mode = offset_mode(mode) if mode else ""
+    cur = conn.cursor()
+    try:
+        cur.execute(
+            """
+            INSERT INTO track_sync_offsets (track_id, offset_s, updated_at, mode)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT(track_id, mode) DO UPDATE SET
+                offset_s = excluded.offset_s,
+                updated_at = excluded.updated_at
+            """,
+            (track_id, float(offset_s), time.time(), saved_mode),
+        )
+    except Exception:
+        cur.execute(
+            """
+            INSERT INTO track_sync_offsets (track_id, offset_s, updated_at, mode)
+            VALUES (%s, %s, %s, %s)
+            ON CONFLICT(track_id) DO UPDATE SET
+                offset_s = excluded.offset_s,
+                updated_at = excluded.updated_at,
+                mode = excluded.mode
+            """,
+            (track_id, float(offset_s), time.time(), saved_mode),
+        )
     conn.commit()
 
 
@@ -1087,6 +1177,21 @@ def ensure_queue_schema(conn: Connection) -> None:
             );
             CREATE INDEX IF NOT EXISTS idx_queue_events_ts ON queue_events(ts);
             """
+        )
+        # Migration: the single-row queue state carries an autopilot flag so
+        # "keep going" survives restarts and is readable by the follower
+        # process. ADD COLUMN IF NOT EXISTS is a no-op once applied.
+        conn.execute(
+            "ALTER TABLE active_queue_state "
+            "ADD COLUMN IF NOT EXISTS autopilot BOOLEAN DEFAULT FALSE"
+        )
+        # FLOAT4 (REAL) only has ~24 bits of mantissa (~128 s resolution at
+        # current epoch timestamps), so consecutive sub-minute edits collided
+        # on updated_at. Widening to DOUBLE PRECISION is a fast metadata-only
+        # or single-row rewrite on id=1.
+        conn.execute(
+            "ALTER TABLE active_queue_state "
+            "ALTER COLUMN updated_at TYPE DOUBLE PRECISION"
         )
         conn.commit()
         ensure_saved_searches_and_playlists_schema(conn)
@@ -1194,7 +1299,9 @@ def get_pool() -> ConnectionPool:
     global _POOL
     if _POOL is None:
         pg_url = os.environ.get("KARAOKE_PG_URL", "postgresql://karaoke:karaoke@localhost:5432/karaoke")
-        _POOL = ConnectionPool(conninfo=pg_url, open=True, min_size=1, max_size=500, kwargs={"autocommit": True, "row_factory": psycopg.rows.dict_row})
+        _POOL = ConnectionPool(conninfo=pg_url, open=True, min_size=1,
+                               max_size=int(os.environ.get("KARAOKE_PG_POOL_MAX", "10")),
+                               max_idle=float(os.environ.get("KARAOKE_PG_POOL_MAX_IDLE", "30")), kwargs={"autocommit": True, "row_factory": psycopg.rows.dict_row})
         # Close the pool while the interpreter is still alive. Left to
         # finalization, ConnectionPool.__del__ tries to join its worker threads
         # after shutdown has begun and raises PythonFinalizationError -- which
@@ -1214,16 +1321,17 @@ def close_pool() -> None:
         except Exception:
             pass
 
+class _AutoCloseConnection(psycopg.Connection):
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        super().__exit__(exc_type, exc_val, exc_tb)
+        self.close()
+
+
 def connect(db_path: Optional[Path] = None) -> Connection:
     pool = get_pool()
     conn = pool.getconn()
-    
-    class AutoCloseConnection(conn.__class__):
-        def __exit__(self, exc_type, exc_val, exc_tb):
-            super().__exit__(exc_type, exc_val, exc_tb)
-            self.close()
-
-    conn.__class__ = AutoCloseConnection
+    if not isinstance(conn, _AutoCloseConnection):
+        conn.__class__ = _AutoCloseConnection
 
     _closed = False
     def pool_close():
@@ -1265,11 +1373,36 @@ def table_exists(conn: Connection, table_name: str) -> bool:
         return False
 
 
+_QUOTE_TRANSLATE = str.maketrans({
+    "\u2018": "'",
+    "\u2019": "'",
+    "\u201c": '"',
+    "\u201d": '"',
+})
+
+
+def _quote_variants(text: str) -> list[str]:
+    """Generate narrow quote/apostrophe-normalized variants of a string."""
+    from .lyrics import strip_outer_quotes
+
+    base = (text or "").strip()
+    norm = base.translate(_QUOTE_TRANSLATE)
+    stripped = strip_outer_quotes(norm)
+    single_q = norm.replace('"', "'")
+    double_q = norm.replace("'", '"')
+    out: list[str] = []
+    for cand in (base, norm, stripped, single_q, double_q):
+        if cand and cand not in out:
+            out.append(cand)
+    return out
+
+
 def find_track_id(artist: str, title: str, conn: Connection) -> Optional[int]:
     """Find a track by artist and title, returning its ID.
 
-    Player metadata can vary in case, so cache lookup is case-insensitive while
-    preserving the originally-stored display spelling.
+    Player metadata can vary in case or quote/apostrophe style (curly vs ASCII,
+    outer wrapper quotes), so cache lookup checks exact case-insensitive match
+    first and falls back to narrow quote/apostrophe variants when quotes are present.
     """
     cur = conn.cursor()
     cur.execute(
@@ -1282,7 +1415,27 @@ def find_track_id(artist: str, title: str, conn: Connection) -> Optional[int]:
         (artist, title),
     )
     row = cur.fetchone()
-    return row["track_id"] if row else None
+    if row:
+        return row["track_id"]
+
+    if any(q in (artist or "") or q in (title or "") for q in ('"', "'", "\u201c", "\u201d", "\u2018", "\u2019")):
+        for a_var in _quote_variants(artist):
+            for t_var in _quote_variants(title):
+                if a_var == artist and t_var == title:
+                    continue
+                cur.execute(
+                    """
+                    SELECT track_id FROM tracks
+                    WHERE lower(artist) = lower(%s) AND lower(title) = lower(%s)
+                    ORDER BY track_id DESC
+                    LIMIT 1
+                    """,
+                    (a_var, t_var),
+                )
+                row = cur.fetchone()
+                if row:
+                    return row["track_id"]
+    return None
 
 
 def _match_key(text: str) -> str:
@@ -1306,20 +1459,52 @@ def _artist_key(artist: str) -> str:
     return _match_key(re.sub(r"^\s*the\s+", "", artist or "", flags=re.I))
 
 
+def _artist_words(artist: str) -> list[str]:
+    """The artist as match-key words, ignoring a leading "The"."""
+    stripped = re.sub(r"^\s*the\s+", "", artist or "", flags=re.I)
+    return [w for w in (_match_key(p) for p in stripped.split()) if w]
+
+
+def _artist_surname_match(a: str, b: str) -> bool:
+    """True when one credit is the other's trailing words.
+
+    A browser reports "Carlos Santana" where the library stores "Santana" —
+    the band named after him — and the prefix rule cannot see it. Whole
+    words only, so "Air" never matches "Hair".
+    """
+    wa, wb = _artist_words(a), _artist_words(b)
+    if not wa or not wb or len(wa) == len(wb):
+        return False
+    short, long_ = (wa, wb) if len(wa) < len(wb) else (wb, wa)
+    return long_[-len(short):] == short
+
+
 def _title_keys(title: str) -> set[str]:
-    """Match keys for a title, with and without trailing bracketed suffixes.
+    """Match keys for a title, with and without trailing bracketed suffixes or page decorations.
 
     Editions arrive in every bracket style — "[2020 Remaster]", "(Live)",
-    "- Remastered 2011" — and only some are covered by clean_title's suffix
-    list, so the bare stem is compared too.
+    "- Remastered 2011", "(Official Audio)" — and only some are covered by
+    clean_title's suffix list, so the bare stem and clean_page_title are compared too.
     """
-    from .lyrics import clean_title
+    from .lyrics import clean_title, clean_page_title
 
-    keys = {_match_key(title), _match_key(clean_title(title))}
+    cleaned_page = clean_page_title(title or "")
+    keys = {_match_key(title), _match_key(clean_title(title)), _match_key(cleaned_page)}
     stem = re.sub(r"\s*[\(\[][^)\]]*[\)\]]\s*$", "", title or "").strip()
     while stem and stem != title:
         keys.add(_match_key(stem))
         title, stem = stem, re.sub(r"\s*[\(\[][^)\]]*[\)\]]\s*$", "", stem).strip()
+
+    # Also handle "Artist - Song" formats where song title follows the separator
+    for raw in (title, cleaned_page):
+        if raw and any(sep in raw for sep in (" - ", " – ", " — ")):
+            parts = re.split(r"\s*[-–—]\s*", raw, maxsplit=1)
+            if len(parts) == 2 and parts[1].strip():
+                sub = parts[1].strip()
+                keys.add(_match_key(sub))
+                keys.add(_match_key(clean_title(sub)))
+                keys.add(_match_key(clean_page_title(sub)))
+
     return {k for k in keys if k}
 
 
@@ -1329,9 +1514,8 @@ def find_track_id_relaxed(artist: str, title: str,
 
     Sources name the same song differently: songrec stores the full credit
     ("James Brown & The Famous Flames") and a decorated title ("[2020
-    Remaster]") where a browser reports "James Brown" and a plainer title. An
-    exact lookup misses those, so a track the radio already cached looks absent
-    to the TUI and its lyrics never appear.
+    Remaster]") where a browser reports "James Brown" and a plainer title,
+    or YouTube MPRIS reports "Artist - Title (Official Audio)".
 
     Tries the exact match, then the cleaned title, then a punctuation- and
     case-insensitive comparison in which the artist need only be a prefix of
@@ -1341,27 +1525,62 @@ def find_track_id_relaxed(artist: str, title: str,
     if exact is not None:
         return exact
 
-    from .lyrics import clean_title
+    from .lyrics import clean_title, clean_page_title, clean_artist
 
-    cleaned = clean_title(title)
-    if cleaned and cleaned != title:
-        got = find_track_id(artist, cleaned, conn)
-        if got is not None:
-            return got
+    c_artist = clean_artist(artist or "")
+    c_page = clean_page_title(title or "")
 
-    want_titles = _title_keys(title) | _title_keys(cleaned or title)
-    want_artist = _artist_key(artist)
+    # If title has an artist prefix ("Madness - Going To The Top"), strip it
+    stripped = title or ""
+    for a in (artist, c_artist):
+        if a:
+            stripped = re.sub(rf"^\s*{re.escape(a)}\s*[-–—:]\s*", "", stripped, flags=re.I).strip()
+    if any(sep in stripped for sep in (" - ", " – ", " — ")):
+        parts = re.split(r"\s*[-–—]\s*", stripped, maxsplit=1)
+        if len(parts) == 2 and parts[1].strip():
+            if not c_artist and not artist:
+                c_artist = clean_artist(parts[0].strip())
+            stripped = parts[1].strip()
+
+    cleaned = clean_title(stripped)
+    cleaned_page = clean_page_title(stripped)
+
+    # Check exact with cleaned combinations
+    for cand_art in (artist, c_artist):
+        for cand_title in (stripped, cleaned, cleaned_page, c_page):
+            if cand_art and cand_title:
+                got = find_track_id(cand_art, cand_title, conn)
+                if got is not None:
+                    return got
+
+    want_titles = set()
+    for t in (title, c_page, stripped, cleaned, cleaned_page):
+        if t:
+            want_titles |= _title_keys(t)
+
+    want_artist = _artist_key(c_artist or artist)
     if not want_titles:
         return None
 
-    # Prefilter in SQL on a word of the title so this stays cheap on a large
-    # library rather than normalising every row on every 1.5s poll.
-    words = re.sub(r"[^a-z0-9]+", " ", (cleaned or title).casefold()).split()
-    lead = max(words, key=len) if words else ""
+    # Filter out generic stop-words from SQL prefilter word selection
+    STOP_WORDS = {
+        "official", "audio", "video", "lyrics", "lyric", "remaster", "remastered",
+        "version", "live", "edit", "mix", "feat", "featuring", "ft", "the", "a", "an",
+        "of", "in", "and", "or", "to", "for", "with", "by", "from", "on", "at", "hd", "4k"
+    }
+
+    words = re.sub(r"[^a-z0-9]+", " ", (cleaned or stripped or title).casefold()).split()
+    cands = [w for w in words if w not in STOP_WORDS and len(w) > 2]
+    lead = max(cands, key=len) if cands else (max(words, key=len) if words else "")
+
+    artist_words = re.sub(r"[^a-z0-9]+", " ", (c_artist or artist).casefold()).split()
+    a_cands = [w for w in artist_words if w not in STOP_WORDS and len(w) > 2]
+    a_lead = max(a_cands, key=len) if a_cands else ""
+
     rows = conn.execute(
-        "SELECT track_id, artist, title FROM tracks WHERE lower(title) LIKE %s"
-        " ORDER BY track_id DESC LIMIT 200",
-        (f"%{lead}%" if lead else "%",),
+        "SELECT track_id, artist, title FROM tracks WHERE (lower(title) LIKE %s OR (lower(artist) LIKE %s AND %s != ''))"
+        " ORDER BY track_id DESC LIMIT 250",
+        (f"%{lead}%" if lead else "%", f"%{a_lead}%", a_lead),
     ).fetchall()
 
     for row in rows:
@@ -1373,6 +1592,75 @@ def find_track_id_relaxed(artist: str, title: str,
         # "James Brown" should match "James Brown & The Famous Flames".
         if got_artist.startswith(want_artist) or want_artist.startswith(got_artist):
             return int(row["track_id"])
+        if _artist_surname_match(c_artist or artist, row["artist"]):
+            return int(row["track_id"])
+    return None
+
+
+def find_track_id_for_unmatched_uploader(
+    artist: str, title: str, conn: Connection
+) -> Optional[int]:
+    """Resolve (uploader_artist, title) to a unique resolved library track.
+
+    When a browser tab reports a YouTube uploader/channel name (which is
+    explicitly ``unmatched`` in ``artist_lookups`` or purely numeric) and the
+    song title does not repeat the real artist, match against tracks whose
+    artist IS resolved in ``artist_lookups`` (excluding placeholders/numbers).
+    Only returns a ``track_id`` when all matching resolved tracks belong to a
+    single canonical artist, avoiding false merges on common song titles.
+    """
+    a = (artist or "").strip()
+    t = (title or "").strip()
+    if not a or not t:
+        return None
+
+    try:
+        is_numeric = bool(re.match(r"^\d{1,3}$", a))
+        if not is_numeric:
+            row = conn.execute(
+                "SELECT status FROM artist_lookups WHERE lower(artist_text) = lower(%s) LIMIT 1",
+                (a,),
+            ).fetchone()
+            status = (row["status"] if isinstance(row, dict) else row[0]) if row else None
+            if status != "unmatched":
+                return None
+
+        want_titles = _title_keys(t) | _title_keys(clean_title(t))
+        if not want_titles:
+            return None
+
+        cleaned = clean_title(t) or t
+        words = [w for w in re.sub(r"[^a-z0-9]+", " ", cleaned.casefold()).split() if len(w) > 2]
+        if not words:
+            return None
+        lead = max(words, key=len)
+
+        cands = conn.execute(
+            """
+            SELECT t.track_id, t.artist, t.title
+            FROM tracks t
+            JOIN artist_lookups l ON l.artist_text = t.artist
+            WHERE l.status = 'resolved'
+              AND t.artist !~ '^[0-9]{1,3}$'
+              AND NOT (t.artist LIKE '[%%]')
+              AND lower(t.title) LIKE %s
+            ORDER BY t.track_id ASC
+            LIMIT 100
+            """,
+            (f"%{lead}%",),
+        ).fetchall()
+
+        matched = [
+            r for r in cands
+            if (_title_keys(r["title"]) & want_titles)
+        ]
+        if not matched:
+            return None
+        distinct_artists = {_artist_key(r["artist"]) for r in matched if _artist_key(r["artist"])}
+        if len(distinct_artists) == 1:
+            return int(matched[0]["track_id"])
+    except Exception:
+        return None
     return None
 
 
@@ -1447,22 +1735,77 @@ def find_track_by_url(url: str, conn: Connection) -> Optional[tuple[int, str, st
     return None
 
 
-def get_lyrics_by_track_id(track_id: int, conn: Connection) -> Optional[Lyrics]:
-    """Get approved lyrics for a given track ID."""
+def ensure_lyrics_media_type_column(conn: Connection) -> None:
+    """Ensure lyrics table carries media_type ('audio' | 'video')."""
+    try:
+        cur = conn.cursor()
+        if getattr(conn, "_is_pg", True):
+            cur.execute("SELECT column_name as name FROM information_schema.columns WHERE table_name = 'lyrics'")
+            cols = {r["name"] for r in cur.fetchall()}
+            if "media_type" not in cols:
+                cur.execute("ALTER TABLE lyrics ADD COLUMN media_type TEXT NOT NULL DEFAULT 'audio'")
+                conn.commit()
+    except Exception as exc:
+        log.debug("ensure_lyrics_media_type_column skipped: %s", exc)
+
+
+def get_lyrics_by_track_id(
+    track_id: int, conn: Connection, media_type: Optional[str] = None
+) -> Optional[Lyrics]:
+    """Get approved lyrics for a track, preferring ``media_type`` ('audio' | 'video').
+
+    ``None`` means the canonical audio lyrics. caption_sync stores a video copy that is
+    already shifted by the video offset and always newer, so "newest row" would hand
+    every caller that doesn't track the playback mode the shifted lyrics. If the track has
+    no row of the asked type, the newest row of any type is returned.
+    """
+    if media_type is None:
+        media_type = "audio"
     cur = conn.cursor()
-    cur.execute(
-        "SELECT * FROM lyrics WHERE track_id = %s AND kind = 'approved'",
-        (track_id,)
-    )
-    row = cur.fetchone()
+    ensure_lyrics_media_type_column(conn)
+    row = None
+
+    if media_type == "video":
+        cur.execute(
+            """
+            SELECT * FROM lyrics
+            WHERE track_id = %s AND kind = 'approved'
+              AND (media_type = 'video'
+                   OR (media_type IS NULL AND source IN ('youtube_caption', 'video', 'video_caption')))
+            ORDER BY lyric_id DESC LIMIT 1
+            """,
+            (track_id,),
+        )
+        row = cur.fetchone()
+
+    elif media_type == "audio":
+        cur.execute(
+            """
+            SELECT * FROM lyrics
+            WHERE track_id = %s AND kind = 'approved'
+              AND (media_type = 'audio'
+                   OR (media_type IS NULL AND source NOT IN ('youtube_caption', 'video', 'video_caption')))
+            ORDER BY lyric_id DESC LIMIT 1
+            """,
+            (track_id,),
+        )
+        row = cur.fetchone()
+
+    if not row:
+        cur.execute(
+            "SELECT * FROM lyrics WHERE track_id = %s AND kind = 'approved' ORDER BY lyric_id DESC LIMIT 1",
+            (track_id,),
+        )
+        row = cur.fetchone()
+
     if not row:
         return None
-    
+
     synced = row["synced_lyrics"] or ""
     plain = row["plain_lyrics"] or ""
     if not synced and not plain:
         return None
-        
+
     return Lyrics(
         plain=plain,
         synced_raw=synced,
@@ -1474,6 +1817,7 @@ def get_cached_lyrics(
     artist: str,
     title: str,
     *,
+    media_type: Optional[str] = None,
     conn: Optional[Connection] = None,
 ) -> Optional[Lyrics]:
     """Return approved cached lyrics for artist/title, or None on miss.
@@ -1487,7 +1831,7 @@ def get_cached_lyrics(
         track_id = find_track_id(artist, title, c)
         if not track_id:
             return None
-        return get_lyrics_by_track_id(track_id, c)
+        return get_lyrics_by_track_id(track_id, c, media_type=media_type)
     finally:
         if own:
             c.close()
@@ -1500,19 +1844,21 @@ def put_cached_lyrics(
     *,
     album: str = "",
     duration: Optional[float] = None,
+    media_type: Optional[str] = None,
     conn: Optional[Connection] = None,
 ) -> None:
     """Upsert approved lyrics for artist/title.
 
-    Empty lyrics are ignored. Existing approved lyrics for the track are replaced
-    so a Whisper/synced result can upgrade an earlier plain LRCLIB/caption entry.
+    Supports storing separate audio and video versions without clobbering each other.
     """
     if not (lyrics.synced_raw or lyrics.plain):
         return
+    mtype = media_type or ("video" if lyrics.source in ("youtube_caption", "video", "video_caption") else "audio")
     own = conn is None
     c = conn or connect()
     try:
         cur = c.cursor()
+        ensure_lyrics_media_type_column(c)
         track_id = find_track_id(artist, title, c)
         if track_id is None:
             cur.execute(
@@ -1534,15 +1880,15 @@ def put_cached_lyrics(
             )
 
         cur.execute(
-            "DELETE FROM lyrics WHERE track_id = %s AND kind = 'approved'",
-            (track_id,),
+            "DELETE FROM lyrics WHERE track_id = %s AND kind = 'approved' AND media_type = %s",
+            (track_id, mtype),
         )
         cur.execute(
             """
-            INSERT INTO lyrics (track_id, kind, source, synced_lyrics, plain_lyrics)
-            VALUES (%s, 'approved', %s, %s, %s)
+            INSERT INTO lyrics (track_id, kind, source, synced_lyrics, plain_lyrics, media_type)
+            VALUES (%s, 'approved', %s, %s, %s, %s)
             """,
-            (track_id, lyrics.source, lyrics.synced_raw, lyrics.plain),
+            (track_id, lyrics.source, lyrics.synced_raw, lyrics.plain, mtype),
         )
         c.commit()
     finally:
@@ -1869,6 +2215,120 @@ def summarize(
 
 # -- active queue & rollback persistence --------------------------------------
 
+def clean_queue_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Normalise queue rows to the persisted shape (one dict per song)."""
+    return [
+        {
+            "track_id": r.get("track_id"),
+            "artist": r.get("artist") or "",
+            "title": r.get("title") or "",
+            "url": r.get("url") or "",
+            "kind": r.get("kind") or "",
+            "genre": r.get("genre"),
+            "energy": r.get("energy"),
+            "bpm": r.get("bpm"),
+            "key": r.get("key"),
+        }
+        for r in rows
+    ]
+
+
+def mutate_active_queue(fn, conn: Optional[Connection] = None) -> Any:
+    """Apply ``fn(state)`` to the live queue atomically and return its result.
+
+    ``state`` is ``{"playlist_id", "name", "current_index", "rows"}`` (an empty
+    queue when none is stored). ``fn`` edits it in place; the row is locked
+    with ``SELECT ... FOR UPDATE`` for the read-modify-write, so the dashboard,
+    the AI DJ, the TUI and the queue follower cannot overwrite each other's
+    edits. Nothing is written when ``fn`` leaves the state unchanged.
+    """
+    import json
+    import time
+    own = conn is None
+    c = conn or connect()
+    try:
+        ensure_queue_schema(c)
+        # The pool runs in autocommit, so the row lock only holds inside an
+        # explicit transaction block (a savepoint if the caller has one open).
+        with c.transaction():
+            c.execute(
+                "INSERT INTO active_queue_state (id, playlist_id, name, current_index, updated_at, items_json) "
+                "VALUES (1, '', '', 0, 0, '[]') ON CONFLICT (id) DO NOTHING"
+            )
+            row = c.execute(
+                "SELECT playlist_id, name, current_index, items_json, COALESCE(autopilot, FALSE) AS autopilot "
+                "FROM active_queue_state WHERE id = 1 FOR UPDATE"
+            ).fetchone()
+            try:
+                items = json.loads(row["items_json"]) if row else []
+            except Exception:
+                items = []
+            state = {
+                "playlist_id": str(row["playlist_id"] or "") if row else "",
+                "name": str(row["name"] or "") if row else "",
+                "current_index": int(row["current_index"] or 0) if row else 0,
+                "autopilot": bool(row["autopilot"]) if row else False,
+                "rows": clean_queue_rows(items if isinstance(items, list) else []),
+            }
+            before = json.dumps(state, sort_keys=True, default=str)
+            result = fn(state)
+            state["rows"] = clean_queue_rows(state.get("rows") or [])
+            if json.dumps(state, sort_keys=True, default=str) != before:
+                c.execute(
+                    """
+                    INSERT INTO active_queue_state (id, playlist_id, name, current_index, updated_at, items_json)
+                    VALUES (1, %s, %s, %s, %s, %s)
+                    ON CONFLICT(id) DO UPDATE SET
+                        playlist_id = excluded.playlist_id,
+                        name = excluded.name,
+                        current_index = excluded.current_index,
+                        updated_at = excluded.updated_at,
+                        items_json = excluded.items_json
+                    """,
+                    (state["playlist_id"], state["name"], int(state["current_index"]),
+                     time.time(), json.dumps(state["rows"])),
+                )
+        return result
+    finally:
+        if own:
+            c.close()
+
+
+def set_active_queue_index(index: int, conn: Optional[Connection] = None) -> None:
+    """Move only ``current_index`` of the live queue, leaving its rows alone.
+
+    The follower used to re-save the whole row list it had loaded a second
+    earlier just to advance the index, silently dropping any song queued in
+    between. This touches the index column only.
+    """
+    import time
+    own = conn is None
+    c = conn or connect()
+    try:
+        ensure_queue_schema(c)
+        c.execute(
+            "UPDATE active_queue_state SET current_index = %s, updated_at = %s WHERE id = 1",
+            (int(index), time.time()),
+        )
+        c.commit()
+    finally:
+        if own:
+            c.close()
+
+
+def active_queue_updated_at(conn: Optional[Connection] = None) -> float:
+    """Return the live queue's ``updated_at`` (0.0 when none) -- a cheap change probe."""
+    own = conn is None
+    c = conn or connect()
+    try:
+        ensure_queue_schema(c)
+        row = c.execute("SELECT updated_at FROM active_queue_state WHERE id = 1").fetchone()
+        return float(row["updated_at"] or 0.0) if row else 0.0
+    finally:
+        if own:
+            c.close()
+
+
 def save_active_queue(
     playlist_id: str,
     name: str,
@@ -1883,20 +2343,7 @@ def save_active_queue(
     c = conn or connect()
     try:
         ensure_queue_schema(c)
-        clean_rows = [
-            {
-                "track_id": r.get("track_id"),
-                "artist": r.get("artist") or "",
-                "title": r.get("title") or "",
-                "url": r.get("url") or "",
-                "kind": r.get("kind") or "",
-                "genre": r.get("genre"),
-                "energy": r.get("energy"),
-                "bpm": r.get("bpm"),
-                "key": r.get("key"),
-            }
-            for r in rows
-        ]
+        clean_rows = clean_queue_rows(rows)
         c.execute(
             """
             INSERT INTO active_queue_state (id, playlist_id, name, current_index, updated_at, items_json)
@@ -1924,7 +2371,8 @@ def load_active_queue(conn: Optional[Connection] = None) -> Optional[dict[str, A
     try:
         ensure_queue_schema(c)
         row = c.execute(
-            "SELECT playlist_id, name, current_index, updated_at, items_json FROM active_queue_state WHERE id = 1"
+            "SELECT playlist_id, name, current_index, updated_at, items_json, "
+            "COALESCE(autopilot, FALSE) AS autopilot FROM active_queue_state WHERE id = 1"
         ).fetchone()
         if not row:
             return None
@@ -1937,8 +2385,35 @@ def load_active_queue(conn: Optional[Connection] = None) -> Optional[dict[str, A
             "name": str(row["name"] or ""),
             "current_index": int(row["current_index"] or 0),
             "updated_at": float(row["updated_at"] or 0.0),
+            "autopilot": bool(row["autopilot"]),
             "rows": items,
         }
+    finally:
+        if own:
+            c.close()
+
+
+def set_queue_autopilot(enabled: bool, conn: Optional[Connection] = None) -> None:
+    """Set the active queue's 'keep going' autopilot flag.
+
+    Updates only the flag on the single queue-state row, leaving the loaded
+    queue untouched. A row is created when none exists yet so the toggle can be
+    set before a queue is loaded.
+    """
+    import time
+    own = conn is None
+    c = conn or connect()
+    try:
+        ensure_queue_schema(c)
+        c.execute(
+            """
+            INSERT INTO active_queue_state (id, playlist_id, name, current_index, updated_at, items_json, autopilot)
+            VALUES (1, '', '', 0, %s, '[]', %s)
+            ON CONFLICT(id) DO UPDATE SET autopilot = excluded.autopilot
+            """,
+            (time.time(), bool(enabled)),
+        )
+        c.commit()
     finally:
         if own:
             c.close()
@@ -2199,6 +2674,161 @@ def save_playlist(
             c.close()
 
 
+def ensure_write_up_schema(conn: Connection) -> None:
+    """Cached AI write-up per smart playlist, keyed by the track list it was written from."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS playlist_write_ups (
+            playlist_id  TEXT PRIMARY KEY,
+            content_hash TEXT NOT NULL,
+            text         TEXT NOT NULL,
+            updated_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+        )
+        """
+    )
+
+
+def get_write_up(playlist_id: str, conn: Optional[Connection] = None) -> Optional[dict[str, str]]:
+    """The cached write-up of a playlist: {'content_hash', 'text'}, or None."""
+    own = conn is None
+    c = conn or connect()
+    try:
+        ensure_write_up_schema(c)
+        row = c.execute("SELECT content_hash, text FROM playlist_write_ups WHERE playlist_id = %s",
+                        (playlist_id,)).fetchone()
+        c.commit()
+        return dict(row) if row else None
+    finally:
+        if own:
+            c.close()
+
+
+def save_write_up(playlist_id: str, content_hash: str, text: str,
+                  conn: Optional[Connection] = None) -> None:
+    own = conn is None
+    c = conn or connect()
+    try:
+        ensure_write_up_schema(c)
+        c.execute(
+            """
+            INSERT INTO playlist_write_ups (playlist_id, content_hash, text, updated_at)
+            VALUES (%s, %s, %s, now())
+            ON CONFLICT (playlist_id) DO UPDATE SET content_hash = EXCLUDED.content_hash,
+                text = EXCLUDED.text, updated_at = now()
+            """,
+            (playlist_id, content_hash, text),
+        )
+        c.commit()
+    finally:
+        if own:
+            c.close()
+
+
+def delete_write_up(playlist_id: str, conn: Optional[Connection] = None) -> None:
+    own = conn is None
+    c = conn or connect()
+    try:
+        ensure_write_up_schema(c)
+        c.execute("DELETE FROM playlist_write_ups WHERE playlist_id = %s", (playlist_id,))
+        c.commit()
+    finally:
+        if own:
+            c.close()
+
+
+def ensure_yt_playlist_items_schema(conn: Connection) -> None:
+    """Table of the YouTube Music items a smart playlist sync added (see smart_playlists)."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS yt_playlist_items (
+            yt_playlist_id TEXT NOT NULL,
+            set_video_id   TEXT NOT NULL,
+            video_id       TEXT NOT NULL,
+            PRIMARY KEY (yt_playlist_id, set_video_id)
+        )
+        """
+    )
+
+
+def get_yt_playlist_items(yt_playlist_id: str, conn: Optional[Connection] = None) -> dict[str, str]:
+    """setVideoId -> the video ID we asked YouTube Music for, for one synced playlist."""
+    if not yt_playlist_id:
+        return {}
+    own = conn is None
+    c = conn or connect()
+    try:
+        ensure_yt_playlist_items_schema(c)
+        rows = c.execute(
+            "SELECT set_video_id, video_id FROM yt_playlist_items WHERE yt_playlist_id = %s",
+            (yt_playlist_id,),
+        ).fetchall()
+        return {r["set_video_id"]: r["video_id"] for r in rows}
+    finally:
+        if own:
+            c.close()
+
+
+def save_yt_playlist_items(yt_playlist_id: str, items: dict[str, str],
+                           conn: Optional[Connection] = None) -> None:
+    """Replace the recorded items of one synced playlist with ``items``."""
+    if not yt_playlist_id:
+        return
+    own = conn is None
+    c = conn or connect()
+    try:
+        ensure_yt_playlist_items_schema(c)
+        c.execute("DELETE FROM yt_playlist_items WHERE yt_playlist_id = %s", (yt_playlist_id,))
+        for set_video_id, video_id in items.items():
+            c.execute(
+                "INSERT INTO yt_playlist_items (yt_playlist_id, set_video_id, video_id) VALUES (%s, %s, %s)",
+                (yt_playlist_id, set_video_id, video_id),
+            )
+        c.commit()
+    finally:
+        if own:
+            c.close()
+
+
+def ensure_yt_video_views_schema(conn: Connection) -> None:
+    """YouTube view counts per video, from the yt-dlp scan (karaoke.youtube_views)."""
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS yt_video_views (
+            video_id   TEXT PRIMARY KEY,
+            views      BIGINT,
+            title      TEXT DEFAULT '',
+            error      TEXT DEFAULT '',
+            scanned_at DOUBLE PRECISION NOT NULL
+        )
+        """
+    )
+
+
+def save_yt_video_views(rows: list[tuple[str, Optional[int], str, str, float]],
+                        conn: Optional[Connection] = None) -> None:
+    """Upsert (video_id, views, title, error, scanned_at) rows. views is None on a failed scan."""
+    if not rows:
+        return
+    own = conn is None
+    c = conn or connect()
+    try:
+        ensure_yt_video_views_schema(c)
+        for video_id, views, title, error, scanned_at in rows:
+            c.execute(
+                """
+                INSERT INTO yt_video_views (video_id, views, title, error, scanned_at)
+                VALUES (%s, %s, %s, %s, %s)
+                ON CONFLICT (video_id) DO UPDATE SET views = EXCLUDED.views,
+                    title = EXCLUDED.title, error = EXCLUDED.error, scanned_at = EXCLUDED.scanned_at
+                """,
+                (video_id, views, title, error, scanned_at),
+            )
+        c.commit()
+    finally:
+        if own:
+            c.close()
+
+
 def get_saved_playlists(
     limit: int = 50,
     conn: Optional[Connection] = None,
@@ -2254,9 +2884,9 @@ def get_saved_playlist_tracks(
             """,
             (playlist_id,),
         ).fetchall()
-        if not rows and playlist_id == "dj-list":
-            pl = find_saved_playlist_by_id("dj-list", conn=c)
-            if pl and pl.get("playlist_id") and pl["playlist_id"] != "dj-list":
+        if not rows:
+            pl = find_saved_playlist_by_id(playlist_id, conn=c)
+            if pl and pl.get("playlist_id") and pl["playlist_id"] != playlist_id:
                 return get_saved_playlist_tracks(pl["playlist_id"], conn=c)
 
         return [
@@ -2273,6 +2903,17 @@ def get_saved_playlist_tracks(
     finally:
         if own:
             c.close()
+
+
+def _slug_display_name(playlist_id: str) -> str:
+    pid = (playlist_id or "").strip()
+    if not pid or pid.lower() in ("dj-list", "karaoke: dj list", "karaoke ai dj list"):
+        return "Karaoke AI DJ List"
+    if pid.startswith(("PL", "VL", "RD", "OLAK5")):
+        return "Karaoke AI DJ List"
+    words = [w for w in re.split(r"[-_\s]+", pid) if w]
+    titled = " ".join(w.upper() if (w.isupper() and len(w) <= 4) else w.capitalize() for w in words)
+    return f"Karaoke: {titled}" if not titled.lower().startswith("karaoke") else titled
 
 
 def find_saved_playlist_by_id(
@@ -2295,14 +2936,29 @@ def find_saved_playlist_by_id(
             (playlist_id,),
         ).fetchone()
         if not r and playlist_id == "dj-list":
+            # Match the default list by name only: custom playlists (e.g.
+            # "Karaoke: Funny Happy") are also source_kind 'dj', so matching on
+            # kind made the most recently touched custom list win.
             r = c.execute(
                 """
                 SELECT playlist_id, name, search_query, track_count, url, source_kind, created_at, updated_at
                 FROM saved_playlists
-                WHERE (name ILIKE %s OR source_kind = 'dj') AND url LIKE '%%list=PL%%'
+                WHERE lower(name) IN ('karaoke: dj list', 'karaoke ai dj list', 'karaoke dj list')
+                  AND url LIKE '%%list=PL%%'
                 ORDER BY updated_at DESC LIMIT 1
                 """,
-                ("%DJ List%",),
+            ).fetchone()
+        elif not r and not playlist_id.startswith(("PL", "VL", "RD", "OLAK5")):
+            expected_name = _slug_display_name(playlist_id)
+            plain_name = expected_name.removeprefix("Karaoke: ").strip()
+            r = c.execute(
+                """
+                SELECT playlist_id, name, search_query, track_count, url, source_kind, created_at, updated_at
+                FROM saved_playlists
+                WHERE lower(name) IN (lower(%s), lower(%s), lower(%s))
+                ORDER BY updated_at DESC LIMIT 1
+                """,
+                (playlist_id, expected_name, plain_name),
             ).fetchone()
         if not r:
             return None
@@ -2374,12 +3030,25 @@ def append_playlist_track(
     c = conn or connect()
     try:
         ensure_saved_searches_and_playlists_schema(c)
+        now = time.time()
+        c.execute(
+            """
+            INSERT INTO saved_playlists (playlist_id, name, track_count, source_kind, created_at, updated_at)
+            -- 1, not 0: this row is created because a track is being appended,
+            -- and that track is inserted just below. Seeding 0 leaves
+            -- track_count one short of reality for the life of the playlist.
+            VALUES (%s, %s, 1, 'dj', %s, %s)
+            ON CONFLICT (playlist_id) DO UPDATE SET
+                track_count = saved_playlists.track_count + 1,
+                updated_at = %s
+            """,
+            (playlist_id, playlist_id, now, now, now),
+        )
         row = c.execute(
             "SELECT COALESCE(MAX(position), 0) AS max_pos FROM saved_playlist_tracks WHERE playlist_id = %s",
             (playlist_id,),
         ).fetchone()
         new_pos = int(row["max_pos"] or 0) + 1
-        now = time.time()
         c.execute(
             """
             INSERT INTO saved_playlist_tracks (playlist_id, position, track_id, artist, title, video_id, url)
@@ -2394,16 +3063,6 @@ def append_playlist_track(
                 str(track.get("video_id") or ""),
                 str(track.get("url") or ""),
             ),
-        )
-        c.execute(
-            """
-            INSERT INTO saved_playlists (playlist_id, name, track_count, source_kind, created_at, updated_at)
-            VALUES (%s, %s, 1, 'dj', %s, %s)
-            ON CONFLICT (playlist_id) DO UPDATE SET
-                track_count = saved_playlists.track_count + 1,
-                updated_at = %s
-            """,
-            (playlist_id, playlist_id, now, now, now),
         )
         c.commit()
         return new_pos
@@ -2435,12 +3094,128 @@ def clear_saved_playlist_tracks(
             c.close()
 
 
+def remove_saved_playlist_track(
+    playlist_id: str,
+    *,
+    position: Optional[int] = None,
+    track_id: Optional[int] = None,
+    conn: Optional[Connection] = None,
+) -> int:
+    """Remove track(s) by 1-based position or track_id, renumber positions, and return removed count."""
+    if not playlist_id or (position is None and track_id is None):
+        return 0
+    own = conn is None
+    c = conn or connect()
+    try:
+        ensure_saved_searches_and_playlists_schema(c)
+        if position is not None:
+            cur = c.execute(
+                "DELETE FROM saved_playlist_tracks WHERE playlist_id = %s AND position = %s",
+                (playlist_id, int(position)),
+            )
+        elif track_id is not None:
+            cur = c.execute(
+                "DELETE FROM saved_playlist_tracks WHERE playlist_id = %s AND track_id = %s",
+                (playlist_id, int(track_id)),
+            )
+        else:
+            return 0
+        removed = int(cur.rowcount or 0)
+        rows = c.execute(
+            "SELECT id FROM saved_playlist_tracks WHERE playlist_id = %s ORDER BY position ASC, id ASC",
+            (playlist_id,),
+        ).fetchall()
+        for idx, row in enumerate(rows, start=1):
+            row_id = row[0] if isinstance(row, (tuple, list)) else row["id"]  # type: ignore[index]
+            c.execute(
+                "UPDATE saved_playlist_tracks SET position = %s WHERE id = %s",
+                (idx, row_id),
+            )
+        c.execute(
+            "UPDATE saved_playlists SET track_count = %s, updated_at = %s WHERE playlist_id = %s",
+            (len(rows), time.time(), playlist_id),
+        )
+        c.commit()
+        return removed
+    finally:
+        if own:
+            c.close()
+
+
+def move_saved_playlist_track(
+    playlist_id: str,
+    from_position: int,
+    to_position: int,
+    conn: Optional[Connection] = None,
+) -> bool:
+    """Move a track from 1-based from_position to to_position and renumber positions."""
+    if not playlist_id:
+        return False
+    own = conn is None
+    c = conn or connect()
+    try:
+        ensure_saved_searches_and_playlists_schema(c)
+        rows = list(
+            c.execute(
+                "SELECT id FROM saved_playlist_tracks WHERE playlist_id = %s ORDER BY position ASC, id ASC",
+                (playlist_id,),
+            ).fetchall()
+        )
+        n = len(rows)
+        if not (1 <= from_position <= n and 1 <= to_position <= n):
+            return False
+        if from_position != to_position:
+            item = rows.pop(from_position - 1)
+            rows.insert(to_position - 1, item)
+            for idx, row in enumerate(rows, start=1):
+                row_id = row[0] if isinstance(row, (tuple, list)) else row["id"]  # type: ignore[index]
+                c.execute(
+                    "UPDATE saved_playlist_tracks SET position = %s WHERE id = %s",
+                    (idx, row_id),
+                )
+            c.execute(
+                "UPDATE saved_playlists SET updated_at = %s WHERE playlist_id = %s",
+                (time.time(), playlist_id),
+            )
+            c.commit()
+        return True
+    finally:
+        if own:
+            c.close()
+
+
+def delete_saved_playlist(
+    playlist_id: str,
+    conn: Optional[Connection] = None,
+) -> bool:
+    """Delete a saved playlist and all its tracks from the local database."""
+    if not playlist_id:
+        return False
+    own = conn is None
+    c = conn or connect()
+    try:
+        ensure_saved_searches_and_playlists_schema(c)
+        exists = c.execute(
+            "SELECT 1 FROM saved_playlists WHERE playlist_id = %s",
+            (playlist_id,),
+        ).fetchone() is not None
+        c.execute("DELETE FROM saved_playlist_tracks WHERE playlist_id = %s", (playlist_id,))
+        c.execute("DELETE FROM saved_playlists WHERE playlist_id = %s", (playlist_id,))
+        c.commit()
+        return exists
+    finally:
+        if own:
+            c.close()
+
+
 def ensure_dj_playlist(
     playlist_id: str = "dj-list",
     name: str = "Karaoke AI DJ List",
     conn: Optional[Connection] = None,
 ) -> dict[str, Any]:
     """Ensure the DJ playlist exists in saved_playlists, creating it if missing."""
+    if name == "Karaoke AI DJ List" and playlist_id not in ("", "dj-list", "Karaoke: DJ List", "Karaoke AI DJ List"):
+        name = _slug_display_name(playlist_id)
     own = conn is None
     c = conn or connect()
     try:
@@ -2458,25 +3233,6 @@ def ensure_dj_playlist(
             )
             pl = find_saved_playlist_by_id(playlist_id, conn=c)
         return pl or {"playlist_id": playlist_id, "name": name, "track_count": 0}
-    finally:
-        if own:
-            c.close()
-
-
-def delete_saved_playlist(
-    playlist_id: str,
-    conn: Optional[Connection] = None,
-) -> None:
-    """Delete a saved playlist and its tracks from SQLite."""
-    if not playlist_id:
-        return
-    own = conn is None
-    c = conn or connect()
-    try:
-        ensure_saved_searches_and_playlists_schema(c)
-        c.execute("DELETE FROM saved_playlists WHERE playlist_id = %s", (playlist_id,))
-        c.execute("DELETE FROM saved_playlist_tracks WHERE playlist_id = %s", (playlist_id,))
-        c.commit()
     finally:
         if own:
             c.close()

@@ -1,0 +1,9 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# argo-events: namespace + the upstream controller/CRDs pinned to v1.9.6 (what the
+# live cluster runs), plus the repo's eventbus/eventsource/sensor/rbac.
+resources:
+  - namespace.yaml
+  - https://raw.githubusercontent.com/argoproj/argo-events/v1.9.6/manifests/install.yaml
+  - ../../../k8s/argo-events

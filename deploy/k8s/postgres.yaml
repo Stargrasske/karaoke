@@ -54,16 +54,28 @@ spec:
     spec:
       containers:
         - name: postgres
-          image: postgres:16-alpine
+          image: postgres:18-alpine
           imagePullPolicy: IfNotPresent
+          # Default is 100. The host services (api, dashboard, queue-follow, radio, celery, mcp) each run a psycopg pool
+          # (KARAOKE_PG_POOL_MAX, default 10), and the cluster API pod has its own: that filled all 100 ("too many clients").
+          args: ["-c", "max_connections=200"]
           ports:
             - name: postgres
               containerPort: 5432
           env:
+            # Role and password come from Secret postgres-credentials (ExternalSecret <- OpenBao kv-work/karaoke/postgres, see
+            # deploy/kustomize/base/external-secrets-store). Only used when the data directory is initialised; an existing
+            # volume keeps its role password, which is then rotated with ALTER ROLE (docs/platform-services.md).
             - name: POSTGRES_USER
-              value: karaoke
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: username
             - name: POSTGRES_PASSWORD
-              value: karaoke
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-credentials
+                  key: password
             - name: POSTGRES_DB
               value: karaoke
             # The image refuses to initialise into a non-empty directory, and
@@ -91,7 +103,7 @@ spec:
               memory: 192Mi
             limits:
               cpu: "1"
-              memory: 1Gi
+              memory: 2Gi        # 200 connections x a few MB each + shared buffers
       volumes:
         - name: data
           persistentVolumeClaim:
@@ -110,9 +122,14 @@ metadata:
     app.kubernetes.io/name: postgres
     app.kubernetes.io/part-of: karaoke
 spec:
+  # NodePort so the host-side services (karaoke-api, celery, mcp ...) can reach the live database:
+  # postgresql://...@active.karaoke.internal:30432/karaoke. In-cluster clients keep using the ClusterIP name.
+  # Reachable only on the kind node's docker-network IPs (no extraPortMappings => not on the LAN); password auth.
+  type: NodePort
   ports:
     - name: postgres
       port: 5432
       targetPort: 5432
+      nodePort: 30432
   selector:
     app.kubernetes.io/name: postgres

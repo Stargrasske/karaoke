@@ -5,7 +5,10 @@ Documentation=file:///home/tina/karaoke/docs/howto-systemd-services.md
 # Celery now coordinates post-processing work and Flower exposes the dashboard.
 # The legacy karaoke-postprocess@.service remains installed for rollback/manual
 # debugging but is no longer started by the target.
-Wants=karaoke-api.service karaoke-ctrl-api.service karaoke-mq-forward.service karaoke-celery-worker.service karaoke-celery-flower.service karaoke-kiosk.service karaoke-webtui.service karaoke-relay.service karaoke-mcp.service karaoke-obot-tunnel.service
+# The RabbitMQ/Dashboards port-forwards are deliberately NOT wanted here after
+# blue/green: host clients use mq.active/os.active names and the NodePorts. The
+# unit files stay installed for rollback (Phase 2 rollback re-enables them).
+Wants=karaoke-api.service karaoke-ctrl-api.service karaoke-celery-worker.service karaoke-celery-clap.service karaoke-celery-sync.service karaoke-celery-flower.service karaoke-kiosk.service karaoke-webtui.service karaoke-relay.service karaoke-mcp.service karaoke-obot-tunnel.service karaoke-mpris.service
 
 [Install]
 WantedBy=default.target

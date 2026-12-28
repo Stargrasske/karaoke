@@ -1,0 +1,20 @@
+{"question": "Which artist was a member of Harry James and His Orchestra?", "type": "member_of", "hook": "Harry James and His Orchestra", "expected_id": "Q40912", "expected_name": "Frank Sinatra"}
+{"question": "Which artist was a member of Tommy Dorsey and His Orchestra?", "type": "member_of", "hook": "Tommy Dorsey and His Orchestra", "expected_id": "Q40912", "expected_name": "Frank Sinatra"}
+{"question": "Who is also known as Frank Vincent Zappa?", "type": "alias", "hook": "Frank Vincent Zappa", "expected_id": "Q127330", "expected_name": "Frank Zappa"}
+{"question": "Who is also known as LaMarr Bruister?", "type": "alias", "hook": "LaMarr Bruister", "expected_id": "Q127330", "expected_name": "Frank Zappa"}
+{"question": "Who is also known as Django Reinhart?", "type": "alias", "hook": "Django Reinhart", "expected_id": "Q44122", "expected_name": "Django Reinhardt"}
+{"question": "Who is also known as Jean Reinhardt?", "type": "alias", "hook": "Jean Reinhardt", "expected_id": "Q44122", "expected_name": "Django Reinhardt"}
+{"question": "Which artist was a member of Million Dollar Quartet?", "type": "member_of", "hook": "Million Dollar Quartet", "expected_id": "Q42775", "expected_name": "Johnny Cash"}
+{"question": "Tell me about the side project Million Dollar Quartet.", "type": "side_project", "hook": "Million Dollar Quartet", "expected_id": "Q42775", "expected_name": "Johnny Cash"}
+{"question": "Which artist was a member of Crosby, Stills, Nash & Young?", "type": "member_of", "hook": "Crosby, Stills, Nash & Young", "expected_id": "Q633", "expected_name": "Neil Young"}
+{"question": "Tell me about the side project Crosby, Stills, Nash & Young.", "type": "side_project", "hook": "Crosby, Stills, Nash & Young", "expected_id": "Q633", "expected_name": "Neil Young"}
+{"question": "Which act has Atticus Ross as a member?", "type": "member", "hook": "Atticus Ross", "expected_id": "Q11647", "expected_name": "Nine Inch Nails"}
+{"question": "Who is also known as N.I.N.?", "type": "alias", "hook": "N.I.N.", "expected_id": "Q11647", "expected_name": "Nine Inch Nails"}
+{"question": "Who is also known as Thomas Alan Waits?", "type": "alias", "hook": "Thomas Alan Waits", "expected_id": "Q184805", "expected_name": "Tom Waits"}
+{"question": "Who is also known as Tom Waites?", "type": "alias", "hook": "Tom Waites", "expected_id": "Q184805", "expected_name": "Tom Waits"}
+{"question": "Which act has Bruce Dickinson as a member?", "type": "member", "hook": "Bruce Dickinson", "expected_id": "Q42482", "expected_name": "Iron Maiden"}
+{"question": "Which act has Steve Harris as a member?", "type": "member", "hook": "Steve Harris", "expected_id": "Q42482", "expected_name": "Iron Maiden"}
+{"question": "Who is also known as Ella Fitzgerard?", "type": "alias", "hook": "Ella Fitzgerard", "expected_id": "Q1768", "expected_name": "Ella Fitzgerald"}
+{"question": "Who is also known as Ella Fiztgerald?", "type": "alias", "hook": "Ella Fiztgerald", "expected_id": "Q1768", "expected_name": "Ella Fitzgerald"}
+{"question": "Who is also known as Bolshem People?", "type": "alias", "hook": "Bolshem People", "expected_id": "Q1550383", "expected_name": "Ozric Tentacles"}
+{"question": "Who is also known as Ozrics?", "type": "alias", "hook": "Ozrics", "expected_id": "Q1550383", "expected_name": "Ozric Tentacles"}

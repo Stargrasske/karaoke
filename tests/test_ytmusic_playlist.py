@@ -263,3 +263,83 @@ def test_dismiss_kiosk_dialogs():
         dismissed = player_open.dismiss_kiosk_dialogs()
         assert dismissed is True
         assert mock_send.call_count >= 1
+
+
+def test_bidirectional_sync_ytmusic_playlist(tmp_path):
+    client = MagicMock(spec=YTMusicClient)
+    client.is_authenticated = True
+    client.get_library_playlists.return_value = [{"title": "Karaoke (synced lyrics)", "playlistId": "PL_EXISTING_456"}]
+    client.get_playlist_tracks.return_value = [
+        {
+            "artist": "New Artist",
+            "title": "New Remote Song",
+            "album": "Remote Album",
+            "duration_seconds": 210,
+            "url": "https://music.youtube.com/watch?v=remote123",
+            "videoId": "remote123",
+        }
+    ]
+
+    c = _conn(tmp_path)
+    _add_track(c, "Local Artist", "Local Song", synced=True, url="https://music.youtube.com/watch?v=local123", kind="youtube_music")
+
+    with patch("karaoke.lyrics.fetch_lrclib", return_value=Lyrics(plain="hello", synced_raw="[00:01.00] hello", source="lrclib")):
+        res = yp.bidirectional_sync_ytmusic_playlist(
+            name="Karaoke (synced lyrics)",
+            dry_run=False,
+            client=client,
+            conn=c,
+        )
+
+    assert res.playlist_id == "PL_EXISTING_456"
+    assert res.remote_total == 1
+    assert res.remote_imported == 1
+    assert res.remote_synced_lyrics == 1
+    assert res.local_candidates == 2  # Local + Remote imported
+
+
+# --- Large playlist edits are chunked (YT 400s on one big request) ----------
+
+def _client_with_fake_api():
+    """A YTMusicClient wired to a fake ytmusicapi, bypassing auth/network."""
+    client = object.__new__(YTMusicClient)
+    client.api = MagicMock()
+    client.api.add_playlist_items.return_value = {"status": "STATUS_SUCCEEDED"}
+    client.api.remove_playlist_items.return_value = {"status": "STATUS_SUCCEEDED"}
+    client.is_authenticated = True
+    return client
+
+
+def test_add_playlist_items_chunks_large_batches():
+    from karaoke import ytmusic_client as yc
+
+    client = _client_with_fake_api()
+    vids = [f"vid{i:08d}" for i in range(95)]  # > one _EDIT_CHUNK
+    client.add_playlist_items("PL", vids)
+
+    calls = client.api.add_playlist_items.call_args_list
+    assert len(calls) == 3  # 40 + 40 + 15
+    # Every id goes out exactly once, in order, nothing dropped or duplicated.
+    sent = [v for call in calls for v in call.kwargs["videoIds"]]
+    assert sent == vids
+    assert all(len(call.kwargs["videoIds"]) <= yc._EDIT_CHUNK for call in calls)
+
+
+def test_add_playlist_items_single_request_when_small():
+    client = _client_with_fake_api()
+    client.add_playlist_items("PL", ["vid00000001", "vid00000002"])
+    client.api.add_playlist_items.assert_called_once()
+
+
+def test_remove_playlist_items_chunks_large_batches():
+    from karaoke import ytmusic_client as yc
+
+    client = _client_with_fake_api()
+    videos = [{"videoId": f"vid{i:08d}", "setVideoId": f"set{i}"} for i in range(90)]
+    client.remove_playlist_items("PL", videos)
+
+    calls = client.api.remove_playlist_items.call_args_list
+    assert len(calls) == 3  # 40 + 40 + 10
+    sent = [v for call in calls for v in call.kwargs["videos"]]
+    assert sent == videos
+    assert all(len(call.kwargs["videos"]) <= yc._EDIT_CHUNK for call in calls)

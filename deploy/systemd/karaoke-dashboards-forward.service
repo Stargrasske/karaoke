@@ -1,0 +1,19 @@
+[Unit]
+Description=Karaoke OpenSearch Dashboards port-forward (kind svc/opensearch-dashboards -> localhost:5601)
+Documentation=file:///home/tina/karaoke/docs/platform-services.md
+After=network-online.target
+Wants=network-online.target
+PartOf=karaoke.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/tina/karaoke
+# Context follows ~/.config/karaoke/active-cluster (see karaoke-mq-forward.service). Also reachable without a forward at
+# http://dash.active.karaoke.internal:30601 .
+ExecStart=/bin/bash -c 'ctx=$(sed -n "s/^context=//p" "$HOME/.config/karaoke/active-cluster" 2>/dev/null); [ -n "$ctx" ] || ctx=kind-karaoke-green; exec /usr/bin/kubectl --context "$ctx" -n default port-forward svc/opensearch-dashboards 5601:5601 --address 127.0.0.1'
+Restart=always
+RestartSec=5
+SyslogIdentifier=karaoke-dashboards-forward
+
+[Install]
+WantedBy=karaoke.target

@@ -122,6 +122,19 @@ def test_missing_playerctl_is_not_an_error(monkeypatch):
     assert playerctl.playing_player() == ""
 
 
+def test_list_players_excludes_self_mpris_service(monkeypatch):
+    """Our own virtual MPRIS service ('karaoke') must never be detected as an external player."""
+    from karaoke import playerctl
+
+    fake = _patch(monkeypatch, _FakePlayerctl(
+        ["karaoke", "karaoke.instance123", "spotify"],
+        {"karaoke": "Playing", "spotify": "Playing"},
+    ))
+    assert playerctl.list_players() == ["spotify"]
+    assert playerctl.playing_players() == ["spotify"]
+    assert fake.status_calls == []
+
+
 # --- mpris:length -----------------------------------------------------------
 #
 # Duration was never requested from MPRIS at all, so the deduplicator's
@@ -188,3 +201,19 @@ def test_pause_is_not_a_toggle():
     finally:
         pc._run = original
     assert calls and calls[-1][-1] == "pause"
+
+
+def test_clean_piece_preserves_embedded_quotes():
+    """Titles ending with a quoted sub-track must not lose their closing quote."""
+    t1 = 'Epitaph - Including "March for No Reason" and "Tomorrow and Tomorrow"'
+    assert playerctl._clean_piece(t1) == t1
+    ref = playerctl.normalize_player_track("King Crimson", t1)
+    assert ref.title == t1
+
+    t2 = '21st Century Schizoid Man - Including "Mirrors"'
+    assert playerctl._clean_piece(t2) == t2
+
+    # Balanced outer wrapper quotes are still stripped
+    assert playerctl._clean_piece('"Heroes"') == "Heroes"
+    assert playerctl._clean_piece("“Watch Her Disappear”") == "Watch Her Disappear"
+

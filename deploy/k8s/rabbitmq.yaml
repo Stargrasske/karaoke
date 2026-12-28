@@ -29,10 +29,20 @@ spec:
             - name: management
               containerPort: 15672
           env:
+            # The broker has no volume: its user is re-created from these on every pod start, so the login
+            # must come from the same place the clients get it from. Secret rabbitmq-credentials is made by an
+            # ExternalSecret (OpenBao kv-work/karaoke/rabbitmq, store vault-backend), see
+            # deploy/kustomize/base/external-secrets-store. No guest user, no literal password in git.
             - name: RABBITMQ_DEFAULT_USER
-              value: guest
+              valueFrom:
+                secretKeyRef:
+                  name: rabbitmq-credentials
+                  key: username
             - name: RABBITMQ_DEFAULT_PASS
-              value: guest
+              valueFrom:
+                secretKeyRef:
+                  name: rabbitmq-credentials
+                  key: password
           resources:
             requests:
               cpu: 50m

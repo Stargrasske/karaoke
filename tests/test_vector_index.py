@@ -89,12 +89,12 @@ def test_build_track_doc_from_sqlite(tmp_path):
     assert "lyrics_vector" not in doc
 
 
-def test_rebuild_from_sqlite_indexes_tracks_and_lines(tmp_path):
+def test_rebuild_from_db_indexes_tracks_and_lines(tmp_path):
     db = tmp_path / "karaoke.db"
     _seed_db(db)
     fake = FakeOpenSearch()
 
-    stats = vector_index.rebuild_from_sqlite(
+    stats = vector_index.rebuild_from_db(
         db_path=str(db),
         embed=False,
         include_lines=True,
@@ -118,13 +118,29 @@ def test_rebuild_from_sqlite_indexes_tracks_and_lines(tmp_path):
 
 
 
+def test_rebuild_with_track_ids_uses_the_full_row_joins(tmp_path):
+    """A targeted rebuild must carry source, lyrics and genre like a full one."""
+    db = tmp_path / "karaoke.db"
+    _seed_db(db)
+    fake = FakeOpenSearch()
+
+    stats = vector_index.rebuild_from_db(
+        db_path=str(db), track_ids=[1], embed=False, include_lines=True, os_client=fake)
+
+    assert (stats.seen, stats.indexed, stats.errors) == (1, 1, 0)
+    doc = fake.docs[0][2]
+    assert doc["source_url"] == "https://www.youtube.com/watch?v=_3tkup9b-iM"
+    assert doc["has_synced"] is True
+    assert stats.line_docs == 2
+
+
 def test_rebuild_batches_writes_into_bulk_requests(tmp_path):
     """All docs for a small library go out in a single _bulk call, not per-doc."""
     db = tmp_path / "karaoke.db"
     _seed_db(db)
     fake = FakeOpenSearch()
 
-    stats = vector_index.rebuild_from_sqlite(
+    stats = vector_index.rebuild_from_db(
         db_path=str(db),
         embed=False,
         include_lines=True,
@@ -147,7 +163,7 @@ def test_rebuild_flushes_multiple_chunks_when_over_chunk_size(tmp_path):
     _seed_db(db)
     fake = FakeOpenSearch()
 
-    stats = vector_index.rebuild_from_sqlite(
+    stats = vector_index.rebuild_from_db(
         db_path=str(db),
         embed=False,
         include_lines=True,
@@ -258,3 +274,33 @@ def test_vector_index_main_status_cli(tmp_path, capsys):
     assert '"is_running":' in out
     assert '"db_tracks": 1' in out
 
+
+
+def test_audio_analysis_fields_use_current_versions_only():
+    from karaoke.chords import CHORDS_VERSION
+    from karaoke.mood_timeline import MOOD_VERSION
+
+    mood = {"dominant": "happy", "dominant_feeling": "uplifting", "arc": "happy → tender",
+            "feeling_arc": "uplifting → tender", "swing_count": 1, "swings_per_minute": 0.34,
+            "borderline_share": 0.0, "shares": {"happy": 0.8, "tender": 0.2}}
+    harmony = {"style": "blues", "key_minor": True, "key_tonic": 9, "blues_score": 0.7,
+               "ii_v_i": 2, "minor_ii_v_i": 1, "tritone_subs": 0, "dominant_share": 0.3}
+
+    doc = vector_index.audio_analysis_fields(MOOD_VERSION, mood, CHORDS_VERSION, harmony)
+    assert doc["audio_mood"] == "happy" and doc["mood_share_sad"] == 0.0
+    assert doc["harmony_style"] == "blues" and doc["key_mode"] == "minor"
+    assert doc["ii_v_i"] == 3  # major + minor ii-V-I
+
+    # An older version was made by other rules: leave its fields out entirely.
+    assert vector_index.audio_analysis_fields(MOOD_VERSION - 1, mood, None, None) == {}
+    # No analysis -> no fields, so `exists` queries stay honest.
+    assert vector_index.audio_analysis_fields(None, None, None, None) == {}
+
+
+def test_genre_fields_carry_the_clap_verdict_and_skip_blanks():
+    doc = vector_index.genre_fields("shoegaze", 0.61, "punk rock", 0.59)
+    assert doc["genre"] == "shoegaze" and doc["audio_genre"] == "shoegaze"
+    assert doc["genre_score"] == 0.61 and doc["genre_runner_up_score"] == 0.59
+    # A blank verdict (matched no label) must not look like a genre.
+    assert vector_index.genre_fields("", 0.0, "", 0.0) == {}
+    assert vector_index.genre_fields(None, None, None, None) == {}

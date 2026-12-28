@@ -23,6 +23,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  dashboard:
+    name: Dashboard build and chat safety
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: src/karaoke/webapp/package-lock.json
+      - run: npm ci --prefix src/karaoke/webapp
+      - run: npm run build --prefix src/karaoke/webapp
+      - run: node tests/test_dashboard_chat_safety.mjs
+
   test:
     name: Unit tests
     runs-on: ubuntu-latest
@@ -55,7 +69,8 @@ jobs:
           cache: pip
 
       - name: Install test dependencies
-        # The API tests only need the web stack plus the database driver; the
+        # The API tests need the web stack, the database driver and numpy/pillow (ctrl_api imports
+        # mood_still at module level, so collection fails without them); the
         # full project dependency set (whisper/torch/librosa) is not required
         # to exercise them.
         run: |
@@ -63,7 +78,8 @@ jobs:
           pip install pytest responses \
             "fastapi>=0.110.0" "uvicorn[standard]>=0.28.0" \
             "requests>=2.32" "rich>=13.7" httpx \
-            "psycopg[binary,pool]>=3.0.0"
+            "psycopg[binary,pool]>=3.0.0" \
+            numpy pillow
 
       - name: Run API and config tests
         # KARAOKE_PG_URL is deliberately not set here: tests/conftest.py pins it
@@ -118,8 +134,18 @@ jobs:
 
       - name: Deploy manifests
         run: |
+          # The manifests read their logins from Secrets (postgres, rabbitmq, opensearch) that, on the real cluster, External Secrets builds from OpenBao
+          # (deploy/kustomize/base/external-secrets-store). A throwaway kind cluster has neither, so make the same Secrets
+          # Secrets here with random values generated for this run (not stored, not printed).
+          for s in postgres-credentials rabbitmq-credentials opensearch-credentials; do
+            kubectl -n karaoke create secret generic "$s" \
+              --from-literal=username=karaoke --from-literal=password="$(openssl rand -hex 16)"
+          done
           kubectl apply -k deploy/k8s
           kubectl -n karaoke rollout status deploy/postgres --timeout=180s
+          # rabbitmq has no readiness probe, so `rollout status` would pass even if the pod never starts (missing Secret
+          # = CreateContainerConfigError). Wait for the pod itself.
+          kubectl -n karaoke wait --for=condition=Ready pod -l app.kubernetes.io/name=rabbitmq --timeout=180s
           kubectl -n karaoke set image deploy/karaoke-api api=karaoke-api:ci
           kubectl -n karaoke rollout status deploy/karaoke-api --timeout=180s
 

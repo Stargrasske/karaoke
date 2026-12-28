@@ -6,10 +6,44 @@ analysis, genre/tone, recordings, play stats, saved playlists) in a local
 semantic/vector search and is always rebuilt from this database.
 
 !!! info "Migration status — complete (cutover)"
-    The SQLite → Postgres migration has been **cut over**. Postgres is now the
-    only backend the application opens at runtime; SQLite is no longer used
-    outside the one-time migration script. See
-    [Migration status](#migration-status) for what moved and what is left.
+    The SQLite → Postgres migration has been **cut over**. Postgres is the only
+    backend the application opens for its operational library at runtime, via
+    `KARAOKE_PG_URL`. SQLite remains only for the one-time migration script and
+    the configurable Celery result backend (`celery-results.sqlite`); neither is
+    the music library. See [Migration status](#migration-status) for details.
+
+!!! info "The live database is the IN-CLUSTER Postgres (since 2026-12-11 20:10)"
+    Every karaoke service (the host `karaoke-api`, `ctrl-api`, Celery workers, MCP server, dashboard API and
+    the in-cluster `karaoke-api`) uses the Postgres inside kind: database `karaoke`, image `postgres:18-alpine`.
+    Host services reach it through the NodePort **`active.karaoke.internal:30432`**
+    (`deploy/k8s/postgres.yaml`, deployed by ArgoCD `karaoke-green`; the `active` name follows a blue/green
+    rotation). In-cluster clients use `postgres.karaoke.svc.cluster.local:5432`.
+
+    **Where it is configured:** host services get `KARAOKE_PG_URL` from
+    `~/.config/environment.d/50-karaoke-db.conf` (mode 600, not in git) and, for the running user manager,
+    `systemctl --user set-environment`. The hard-coded fallback `localhost:5432/karaoke` in `config.py` /
+    `localcache.py` is now deliberately a dead end: the old host database was renamed.
+
+    **The host Postgres is backup only.** `karaoke-k8s-pgbackup.timer` (04:30) copies every in-cluster
+    database into `<db>_k8s` on the host (`scripts/kind_bg/pg_backup.sh`). `karaoke_pre_cutover_20261211` on
+    the host is the pre-cutover copy of the old live DB (frozen 2026-12-11 20:10); obot keeps its own database
+    `obot` on the host. A host service that is missing `KARAOKE_PG_URL` fails with "database does not exist"
+    instead of writing to a stale copy.
+
+!!! info "Celery results live in the in-cluster Postgres too (since 2026-12-11)"
+    The Celery result backend is the database **`celery_results`** on the same in-cluster Postgres
+    (tables `celery_taskmeta`, `celery_tasksetmeta`, created by Celery). The workers and Flower get
+    `CELERY_RESULT_BACKEND=db+postgresql+psycopg://...@active.karaoke.internal:30432/celery_results`
+    from `~/.config/environment.d/51-karaoke-celery-results.conf` (mode 600, not in git; it holds the
+    password). Without that variable `celery_app.py` still falls back to the SQLite file
+    `<data dir>/celery-results.sqlite`, which is kept untouched as an archive (285,777 results from
+    2026-09-07 to 2026-12-11; it was not migrated). The nightly `pg_backup.sh` copies `celery_results`
+    to the host like every other in-cluster database.
+
+    Apply a change: `systemctl --user set-environment CELERY_RESULT_BACKEND=...` (or log in again) and restart
+    `karaoke-celery-worker`, `-sync`, `-clap` and `-flower` while the queues are empty. Roll back: delete the
+    environment file, `systemctl --user unset-environment CELERY_RESULT_BACKEND`, restart the same four units.
+    Nothing expires results yet (no `celery beat`), so `celery_taskmeta` grows without limit.
 
 ## PostgreSQL (current backend)
 
@@ -18,7 +52,7 @@ semantic/vector search and is always rebuilt from this database.
 | Server | PostgreSQL 18.4 |
 | Database / role | `karaoke` / `karaoke` |
 | Driver | `psycopg` 3.3.5 (`psycopg[binary,pool]>=3.0.0`) |
-| Pool | `psycopg_pool.ConnectionPool` — `min_size=1`, `max_size=500` |
+| Pool | `psycopg_pool.ConnectionPool` — `min_size=1`, `max_size=10` (`KARAOKE_PG_POOL_MAX`), `max_idle=30s` (`KARAOKE_PG_POOL_MAX_IDLE`) |
 | Connection style | `autocommit=True`, `row_factory=dict_row` |
 
 `localcache.connect()` leases a connection from a process-wide pool created by
@@ -36,12 +70,12 @@ The connection string is read **directly from the environment** by
 
 | Env var | Default | Purpose |
 |---|---|---|
-| `KARAOKE_PG_URL` | `postgresql://karaoke:karaoke@localhost:5432/karaoke` | Postgres connection string. This is the only variable that affects which database is opened. |
+| `KARAOKE_PG_URL` | `postgresql://karaoke:karaoke@localhost:5432/karaoke` | Postgres connection string. This is the only variable that affects which database is opened. On this workstation the value is not typed anywhere: `scripts/bao_env.py` builds it from OpenBao `kv-work/karaoke/postgres` (see [Secrets](platform-services.md#secrets-openbao)); the localhost default is for a throwaway dev database only. |
 | `KARAOKE_DATA_DIR` | `~/.local/share/karaoke` | Caches, artwork and the legacy `karaoke.db` snapshot. |
 
 !!! warning "`KARAOKE_DB_BACKEND` and `KARAOKE_DB_URL` are vestigial"
-    `config.py` still parses `KARAOKE_DB_BACKEND` (default `sqlite`) and
-    `KARAOKE_DB_URL` into `settings`, and `settings.uses_postgres` still exists.
+    `config.py` parses `KARAOKE_DB_BACKEND` (default `postgres`) and
+    `KARAOKE_DB_URL` into `settings`, and `settings.uses_postgres` still exists (returning `True` by default).
     **Nothing in the connection path reads them.** `localcache` sets a
     module-level `_IS_PG = True` and `connect()` always returns a pooled
     Postgres connection — including when passed an explicit `db_path`, which is
@@ -135,10 +169,33 @@ SQLite file from earlier test runs.
   but it pollutes CLI and test output.
 - Celery results still persist to a separate `celery-results.sqlite`.
 
+## Operational & Pipeline Tables
+
+Several tables are managed directly by application modules rather than the legacy SQLite migrator:
+
+| Table | Created By | Purpose |
+|---|---|---|
+| `track_moods` | `mood_timeline.py` | Rolling 10s mood segments (`valence`, `arousal`, `mood`, `alt`, `feeling`, `contrast`) and summary metrics (`dominant_feeling`, `feeling_arc`, `contrast`, `swings`). Keyed by `track_id` with `mood_version`. |
+| `track_chords` | `chord_timeline.py` | Timed chord symbols and Roman numeral harmonic progressions. |
+| `postprocess_claims` | `postprocess_queue.py` | Atomic lock (`song_key`, `claimed_at`) with 15-minute TTL preventing duplicate Celery post-processing chains for tracks already in flight. |
+| `sync_failures` | `postprocess_queue.py` | Remembers deterministic Whisper alignment failures keyed by `track_id` and SHA-1 `lyrics_hash`, preventing un-alignable tracks from infinite Celery retry loops. |
+| `active_queue_state` | `localcache.py` | Active playback and queue ordering state across TUI restarts. |
+| `artists` | `artist_identity.py` | Canonical MusicBrainz artist entity (MBID, name, sort name, type, country, begin/end, disambiguation, Wikidata QID, genres with vote counts, raw payload). |
+| `artist_aliases` | `artist_identity.py` | Normalized alternate spellings, aliases, and legal names mapping to canonical artist MBIDs. |
+| `track_artists` | `artist_identity.py` | Tracks to MBID artists in credit order, role (`main`/`featured`), join phrases, recording MBID, and resolution method (`recording`/`name`). |
+| `artist_lookups` | `artist_identity.py` | Resolution tracking per artist string (`resolved`, `unmatched`, `failed`) and method. |
+| `artist_wikidata` | `artist_wikidata.py` | Cached Wikidata facts per MBID: kind, genres, country, labels, members, influences, instruments, dates, Commons image, and streaming IDs (Spotify, Discogs, Apple Music, YouTube). |
+| `album_release` | `release_year.py` | One MusicBrainz release-group lookup per artist + album (`status` `matched`/`no-match`/`live`/`compilation`, `year`, release-group id). An album present here is never looked up again. |
+| `track_year` | `release_year.py` | A track's release `year` and its `source`: `album` (MusicBrainz first-release-date), `recording` (earliest release of the song's own recording), `title` (a bare `(2004)` in the title), `album-name` (a year in the album's name) or `title-remaster` (reissue year, fallback only). Better sources are never overwritten by worse ones. |
+| `recording_year_lookup` | `release_year.py` | Outcome of each per-track recording lookup (`matched`/`no-match`), so none is repeated. |
+| `av_sync_log` | `caption_sync.py` | Last audio vs video sync result per track: `track_id`, `status` (`synced`/`unaligned`/`no_captions`/`no_audio_lyrics`), `offset_s`, `method` (`waveform`/`captions`/`whisper`/`cached`/`kept_stored`), `confidence`, `checked_at`. Written by every sync path. See [Audio vs video lyrics sync](av-sync.md). |
+
+`track_sync_offsets` rows with `mode='video'` hold the music video's lyrics offset against the audio upload.
+
 ## Unified event store
 
 `karaoke.event_store` implements the single `events` table from the
-[Events & Postgres migration plan](events_and_postgres_plan.md). Every domain
+[Events & Postgres migration plan](archive/events_and_postgres_plan.md). Every domain
 appends to it, so a track's history can be replayed in order across domains
 instead of being reassembled from four tables with four different timestamp
 columns.

@@ -1,0 +1,30 @@
+apiVersion: kustomize.config.k8s.io/v1alpha1
+kind: Component
+
+# Gives OpenSearch a filesystem snapshot repo on a /home-backed hostPath so a
+# snapshot taken on one colour can be restored on the other. The /snapshots
+# hostPath is provided to the node by the kind cluster's extraMounts
+# (deploy/kind/cluster-*.yaml). path.repo is set via an env var, which the
+# opensearch image entrypoint folds into opensearch.yml.
+patches:
+  - target:
+      kind: StatefulSet
+      name: karaoke-os-master
+    patch: |-
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value:
+          name: snapshots
+          hostPath:
+            path: /snapshots
+            type: DirectoryOrCreate
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value:
+          name: snapshots
+          mountPath: /snapshots
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: path.repo
+          value: /snapshots

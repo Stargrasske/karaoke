@@ -54,8 +54,8 @@ from textual.screen import ModalScreen
 from textual.widgets import (Button, DataTable, Footer, Header, Input, Label,
                              Select, Static)
 
-from . import (detect, localcache, playerctl, recorder, sample_audio,
-               staging, track_analysis, visuals)
+from . import (detect, live_state, localcache, playerctl, recorder,
+               sample_audio, staging, track_analysis, visuals)
 from .api_client import ApiClient
 from .browse import open_song_url
 from .dj_chat import DJChatScreen
@@ -210,7 +210,6 @@ SHORT_ROWS = 28
 
 # Mic (radio) mode. songrec needs a few seconds of audio; re-identifying every
 # ~30s corrects drift and catches track changes without hammering the service.
-MIC_REIDENTIFY_S = 30.0
 MIC_LISTEN_TIMEOUT = 20
 
 
@@ -272,6 +271,27 @@ def genre_line(row) -> str:
     if runner and (score - runner_score) < MIN_MARGIN:
         return f"{label} ~{runner}"
     return label
+
+
+def mood_line(track_id: int, conn) -> str:
+    """The stored mood timeline in a few words: "tender → happy (dreamy)".
+
+    Empty when there is no timeline of the current version -- an older one
+    was classified by rules since replaced.
+    """
+    from . import mood_timeline
+
+    if not mood_timeline.has_current(track_id, conn):
+        return ""
+    summary = (mood_timeline.load(track_id, conn) or {}).get("summary") or {}
+    arc = summary.get("arc") or summary.get("dominant") or ""
+    if arc.count("→") > 3:
+        # A busy song: the full arc would not fit a notification.
+        arc = f"{summary.get('dominant') or ''}, {summary.get('swing_count', 0)} swings"
+    feeling = summary.get("dominant_feeling") or ""
+    if feeling and feeling not in arc:
+        return f"{arc} ({feeling})"
+    return arc
 
 
 def classification_line(genre_row, tone_row) -> str:
@@ -891,7 +911,7 @@ class SavedPlaylistsScreen(ModalScreen[None]):
                 first_vid = next((r.get("video_id") or localcache.extract_youtube_id(r.get("url", "")) for r in rows if (r.get("video_id") or r.get("url"))), "")
 
                 # Load into player queue so TUI follows
-                self.app.call_from_thread(self.app._apply_restored_playlist, rows, playlist_id, pl_name)
+                self.app.call_from_thread(self.app._apply_restored_playlist, rows, playlist_id, pl_name, 0)
 
                 # Open the playlist in YouTube Music so player plays it & TUI follows
                 play_url = (
@@ -1240,6 +1260,7 @@ class KaraokeTui(App):
         ("minus", "mood_down", "Mood-"),
         ("equals_sign", "mood_up", "Mood+"),
         ("A", "approve_postprocess", "Post-process"),
+        ("P", "process_chords", "Redo chords"),
         ("k", "sample_key", "Sample key/BPM"),
         ("slash", "focus_search", "Search"),
         ("greater_than_sign", "queue_next", "Queue next"),
@@ -1444,6 +1465,9 @@ class KaraokeTui(App):
         # 2s: fast enough to catch the end before the site starts
         # its own next track, slow enough not to spam CDP.
         self.set_interval(2.0, self._watch_queue)
+        # The live queue is shared with the dashboard, AI DJ and graph: pick
+        # up their edits (queue next, remove, clear) without a restart.
+        self.set_interval(2.0, self._poll_live_queue)
         self.apply_size_classes(self.size.width, self.size.height)
         # A row still marked 'recording' with nothing running is a crash, not a
         # live capture. Close it out so the listing does not lie and its audio
@@ -1498,6 +1522,7 @@ class KaraokeTui(App):
         rows: list[dict[str, Any]],
         playlist_id: str = "",
         playlist_name: str = "",
+        target_index: int | None = None,
     ) -> None:
         self._queue = list(rows)
         self._unfiltered_queue = list(rows)
@@ -1507,7 +1532,14 @@ class KaraokeTui(App):
         self._ytmusic_queue_follow = True
         self._play_once = False
 
-        target_index: int = 0
+        if target_index is not None and self._queue:
+            target_index = max(0, min(target_index, len(self._queue) - 1))
+            self._queue_at = target_index
+            self._render_queue()
+            self.notify(f"Playing '{playlist_name or playlist_id}' ({target_index + 1}/{len(rows)})", severity="information")
+            return
+
+        chosen_index: int = 0
         from . import playerctl
         is_playing = False
         try:
@@ -1520,16 +1552,16 @@ class KaraokeTui(App):
         if is_playing and self._det.is_active:
             vid = localcache.extract_youtube_id(getattr(self._det, "url", "") or "")
             if vid and vid in self._ytmusic_video_to_queue_index:
-                target_index = self._ytmusic_video_to_queue_index[vid]
+                chosen_index = self._ytmusic_video_to_queue_index[vid]
             else:
                 det_title = (getattr(self._det, "title", "") or "").strip().casefold()
                 for i, r in enumerate(self._queue):
                     if (r.get("title") or "").strip().casefold() == det_title:
-                        target_index = i
+                        chosen_index = i
                         break
-            self._queue_at = target_index
+            self._queue_at = chosen_index
             self._render_queue()
-            self.notify(f"Synced queue with active playback ({target_index + 1}/{len(rows)})", severity="information")
+            self.notify(f"Synced queue with active playback ({chosen_index + 1}/{len(rows)})", severity="information")
         else:
             last_played = localcache.get_last_played_track()
             if last_played:
@@ -1539,12 +1571,12 @@ class KaraokeTui(App):
                     r_title = (r.get("title") or "").strip().casefold()
                     r_artist = (r.get("artist") or "").strip().casefold()
                     if r_title == lp_title and (not lp_artist or not r_artist or lp_artist == r_artist):
-                        target_index = i
+                        chosen_index = i
                         break
-            self._queue_at = target_index
+            self._queue_at = chosen_index
             self._render_queue()
             label = (
-                f"Resumed queue at #{target_index + 1}: {self._queue[target_index]['artist']} - {self._queue[target_index]['title']}"
+                f"Resumed queue at #{chosen_index + 1}: {self._queue[chosen_index]['artist']} - {self._queue[chosen_index]['title']}"
                 if self._queue
                 else "Loaded latest playlist"
             )
@@ -2117,7 +2149,8 @@ class KaraokeTui(App):
         # lyrics run out, the footer counts down to a track change that never
         # comes, and the next re-identification is the only thing that rescues
         # it. Wrapping is right for repeat and self-correcting otherwise, since
-        # a genuine track change re-anchors within MIC_REIDENTIFY_S either way.
+        # a genuine track change re-anchors at the scan planned just after the
+        # song's end (karaoke.songwatch) either way.
         #
         # Guarded on a sane duration: a bad or missing value must not fold a
         # correct playhead back to zero.
@@ -2139,25 +2172,78 @@ class KaraokeTui(App):
         passages, and dropping the lyrics every time would be worse than
         holding the last known track.
         """
-        from .identify import identify_live
+        from . import songwatch
+        from .identify import _default_source, identify_live
+        from .player import _song_length
 
-        while not self._mic_stop.is_set():
-            try:
-                ref = identify_live(mic=True, timeout=MIC_LISTEN_TIMEOUT)
-            except Exception as exc:
-                log.debug("mic identify failed: %s", exc)
-                ref = None
-            if ref is not None and ref.title:
-                changed = (self._mic_ref is None
-                           or (ref.artist, ref.title)
-                           != (self._mic_ref.artist, self._mic_ref.title))
-                self._mic_ref = ref
-                if changed:
-                    # Force _poll_detection to re-resolve instead of
-                    # short-circuiting on an unchanged key.
-                    self._sync_key = None
-                    log.info("mic: %s - %s", ref.artist, ref.title)
-            self._mic_stop.wait(MIC_REIDENTIFY_S)
+        # Planned like `karaoke -r` (karaoke.songwatch): a scan a minute before
+        # the song should end and one after it, early when the music fades or
+        # stops, backing off after misses -- not every 30 s as before.
+        plan = songwatch.ScanPlan()
+        watcher = songwatch.ChangeWatcher(_default_source(True) or "", mic=True).start()
+        length: float | None = None
+        try:
+            while not self._mic_stop.is_set():
+                try:
+                    ref = identify_live(mic=True, timeout=MIC_LISTEN_TIMEOUT)
+                except Exception as exc:
+                    log.debug("mic identify failed: %s", exc)
+                    ref = None
+                if ref is not None and ref.title:
+                    changed = (self._mic_ref is None
+                               or (ref.artist, ref.title)
+                               != (self._mic_ref.artist, self._mic_ref.title))
+                    self._mic_ref = ref
+                    if changed:
+                        # Force _poll_detection to re-resolve instead of
+                        # short-circuiting on an unchanged key.
+                        self._sync_key = None
+                        length = _song_length(ref, None)
+                        watcher.song_matched()
+                        log.info("mic: %s - %s", ref.artist, ref.title)
+                        try:
+                            from . import collection
+                            threading.Thread(
+                                target=collection.radio_keep_going_refill,
+                                args=(ref.artist, ref.title),
+                                kwargs={"wait_for_ready_s": 600.0, "poll_interval_s": 15.0,
+                                        "still_current": lambda a=ref.artist, t=ref.title: (
+                                            self._mic_ref is not None
+                                            and self._mic_ref.artist == a and self._mic_ref.title == t)},
+                                daemon=True, name="radio-keep-going").start()
+                        except Exception:
+                            log.debug("mic: radio keep-going refill failed", exc_info=True)
+                    wait = plan.after_match(self.mic_elapsed(), length)
+                else:
+                    wait = plan.after_miss()
+                log.debug("mic: next scan in %.0fs (%s)", wait, plan.reason)
+                # Wait in heartbeat-sized steps, so views in other processes
+                # (ctrl-api's /mood) keep trusting the anchor.
+                deadline = time.monotonic() + wait
+                while not self._mic_stop.is_set():
+                    self._publish_mic()
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        break
+                    if watcher.event.is_set():
+                        watcher.event.clear()
+                        log.info("mic: the music faded or stopped; scanning early")
+                        break
+                    self._mic_stop.wait(min(live_state.HEARTBEAT_S, left))
+        finally:
+            watcher.stop()
+        live_state.clear("tui-radio")
+
+    def _publish_mic(self) -> None:
+        """Publish the mic anchor with the same lead _mic_position adds."""
+        ref = self._mic_ref
+        known = ref is not None and bool(ref.title) and ref.offset is not None
+        live_state.publish(
+            "tui-radio",
+            artist=ref.artist if known else "", title=ref.title if known else "",
+            offset=ref.offset if known else None,
+            offset_mono=ref.offset_mono if known else None,
+            lead=DEFAULT_LEAD_S, status="in sync" if known else "listening")
 
     def action_toggle_mic(self) -> None:
         """`R`: follow room audio via the microphone (songrec, or shazamio where songrec isn't available)."""
@@ -2165,6 +2251,7 @@ class KaraokeTui(App):
 
         if self._mic_stop is not None and not self._mic_stop.is_set():
             self._mic_stop.set()
+            live_state.clear("tui-radio")
             self._mic_ref = None
             self._sync_key = None
             self.notify("Mic off")
@@ -2193,28 +2280,53 @@ class KaraokeTui(App):
         Pure enough to test: does the DB lookup and the publish, returns what
         happened, and leaves the notifying to the caller.
 
-        Requires lyrics to exist. Post-processing derives word timings from the
-        approved lyrics and key/BPM from the audio; with no lyrics there is
-        nothing to upgrade, and the track is already queued as a lyric gap for
-        the backfill to pick up instead.
+        The same ingest radio mode uses (song_finder): a song the library
+        lacks is found and added, and the chain runs in full -- it may
+        download audio for chords, CLAP and the mood timeline, which the
+        silent playback path does not. Lyrics are not required: a song
+        without words still gets its sound, chords and mood.
         """
+        from . import song_finder
         from .postprocess_queue import needs_postprocessing, publish_postprocess_task
 
         if not (artist or title):
             return False, "Nothing playing to approve"
         with localcache.connect() as conn:
-            track_id = localcache.find_track_id(artist, title, conn)
-            if track_id is None:
-                return False, f"{artist} - {title} is not in the library yet"
-            cached = localcache.get_lyrics_by_track_id(track_id, conn)
-            if cached is None or not (cached.synced_raw or cached.plain):
-                return False, f"No lyrics for {title} yet — queued as a gap"
-            pending = needs_postprocessing(track_id, conn)
+            track_id = localcache.find_track_id_relaxed(artist, title, conn)
+            pending = needs_postprocessing(track_id, conn) if track_id is not None else []
+        if track_id is None:
+            out = song_finder.locate(artist, title)
+            if out.get("status") == "queued":
+                return True, f"Adding {title} to the library: full processing queued"
+            return False, f"Could not queue {title}: {out.get('message') or 'broker unreachable'}"
         if not pending:
             return False, f"{title} is already fully processed"
-        if not publish_postprocess_task(artist, title, url):
+        # "A" is the explicit ask, so this is the one path that opts into the
+        # rate-limited word-timing upgrade.
+        if not publish_postprocess_task(artist, title, url, include_timings=True, full=True):
             return False, "Broker unreachable — nothing queued"
         return True, f"Queued {title}: {', '.join(pending)}"
+
+    def process_chords(self, artist: str, title: str, url: str = "") -> tuple[bool, str]:
+        """Re-detect chords for a track, done or not. Returns (ok, message).
+
+        The mood timeline is redone with them: its blues reading ("frustrated"
+        rather than "angry") comes from the chord harmony. A failed chord
+        detection keeps the chords found earlier (key_progression.store
+        updates, it does not replace).
+        """
+        from .postprocess_queue import publish_postprocess_task
+
+        if not (artist or title):
+            return False, "Nothing playing"
+        with localcache.connect() as conn:
+            track_id = localcache.find_track_id_relaxed(artist, title, conn)
+        if track_id is None:
+            return False, f"{title} is not in the library yet — press A to add it"
+        if not publish_postprocess_task(artist, title, url, full=True,
+                                        steps=["chords", "mood"]):
+            return False, "Broker unreachable — nothing queued"
+        return True, f"Queued chords + mood for {title}"
 
     def _trigger_postprocess_if_needed(self, artist: str, title: str, url: str = "") -> None:
         """Asynchronously enqueue background postprocessing if missing BPM/key/timings."""
@@ -2554,6 +2666,15 @@ class KaraokeTui(App):
             import random
             random.SystemRandom().shuffle(rows)
         self._queue = rows
+
+        # If a player is currently active, align queue highlight with it instead of defaulting to row 0
+        if getattr(self, "_det", None) and self._det.is_active:
+            self._sync_queue_highlight(self._det.artist, self._det.title, self._det.url or "")
+        elif getattr(self, "_current_song", None):
+            cur_art, cur_title, cur_url = self._current_song
+            if cur_art or cur_title:
+                self._sync_queue_highlight(cur_art, cur_title, cur_url)
+
         table = self.query_one("#queue", DataTable)
 
         if not rows:
@@ -2592,6 +2713,71 @@ class KaraokeTui(App):
         # Keep cursor on currently playing item, which scrolls it into view
         if self._queue_at >= 0:
             table.move_cursor(row=self._queue_at, animate=False)
+
+    def _sync_queue_highlight(self, artist: str, title: str, url: str = "") -> None:
+        """Keep the local queue and library table highlights aligned with the playing MPRIS track."""
+        if not artist and not title:
+            return
+
+        c_artist = (artist or "").strip().lower()
+        c_title = (title or "").strip().lower()
+
+        if url:
+            self._last_finished_url = url
+
+        # On startup/reload, if a player is active, enable follow-queue mode automatically
+        if getattr(self, "_det", None) and self._det.is_active and not getattr(self, "_auto_followed_on_startup", False):
+            self._auto_followed_on_startup = True
+            self._play_once = True
+            self.notify(f"Auto-following active player: {artist} - {title}")
+
+        # 1. Update queue highlight index
+        if self._queue is not None:
+            matched_idx = -1
+            for idx, item in enumerate(self._queue):
+                item_art = str(item.get("artist") or "").strip().lower()
+                item_title = str(item.get("title") or "").strip().lower()
+                item_url = str(item.get("url") or "")
+
+                if url and item_url and url.strip() == item_url.strip():
+                    matched_idx = idx
+                    break
+                if (c_artist and c_title and
+                    (c_artist in item_art or item_art in c_artist) and
+                    (c_title in item_title or item_title in c_title)):
+                    matched_idx = idx
+                    break
+
+            # If track is active but missing from current queue, prepend to follow it
+            if matched_idx == -1 and getattr(self, "_det", None) and self._det.is_active:
+                new_row = {"artist": artist, "title": title, "url": url}
+                self._queue.insert(0, new_row)
+                matched_idx = 0
+
+            if matched_idx != -1:
+                self._queue_at = matched_idx
+                self._render_queue()
+                try:
+                    table = self.query_one("#queue", DataTable)
+                    if 0 <= matched_idx < len(table.rows):
+                        table.move_cursor(row=matched_idx, animate=False)
+                except Exception:
+                    pass
+
+        # 2. Update library table cursor highlight if matched
+        try:
+            lib_table = self.query_one("#library", DataTable)
+            for row_idx, song in enumerate(self._song_data):
+                s_art = str(song.get("artist") or "").strip().lower()
+                s_title = str(song.get("title") or "").strip().lower()
+                if (c_artist and c_title and
+                    (c_artist in s_art or s_art in c_artist) and
+                    (c_title in s_title or s_title in c_title)):
+                    if 0 <= row_idx < len(lib_table.rows):
+                        lib_table.move_cursor(row=row_idx, animate=False)
+                    break
+        except Exception:
+            pass
 
     def action_toggle_play_once(self) -> None:
         """`o`: play the queue through once, or let the player carry on.
@@ -2641,6 +2827,11 @@ class KaraokeTui(App):
                 self._idle_since = 0.0
                 return
 
+        if not track_finished(state) and not track_idle(state):
+            self._idle_since = 0.0
+            if state and state.get("url") and not getattr(self, "_last_finished_url", ""):
+                self._last_finished_url = state.get("url")
+            return
         if not track_finished(state):
             # The window can also come to rest holding nothing at all: the
             # site navigated off the watch URL, or the load never took. That
@@ -2648,9 +2839,6 @@ class KaraokeTui(App):
             # be set -- so without this the queue waits for an end that cannot
             # arrive. A fresh watch URL looks the same for a moment, so let it
             # hold before treating it as the end of the track.
-            if not track_idle(state):
-                self._idle_since = 0.0
-                return
             now = time.monotonic()
             if not self._idle_since:
                 self._idle_since = now
@@ -2662,7 +2850,7 @@ class KaraokeTui(App):
         # Only act once per track: after advancing, the new track is short of
         # its end again, but a stalled read could otherwise fire repeatedly.
         url = (state or {}).get("url", "")
-        if url and url == self._last_finished_url:
+        if url and url == getattr(self, "_last_finished_url", ""):
             return
         self._last_finished_url = url
         self.action_queue_next()
@@ -2775,8 +2963,6 @@ class KaraokeTui(App):
             self.notify(f"Rolled back to #{target_idx + 1}: {row.get('artist')} - {row.get('title')}")
         else:
             self.notify("No earlier queue state to roll back to", severity="warning")
-            index += 1
-        self.notify("End of queue")
 
     def action_enqueue_selected(self) -> None:
         """`a`: Add the currently selected track to the end of the queue."""
@@ -2791,6 +2977,25 @@ class KaraokeTui(App):
             "url": str(song.get("url") or ""),
             "kind": str(song.get("kind") or ""),
         }
+        if row["track_id"] is not None:
+            # Into the one live queue (shared with the dashboard and AI DJ).
+            try:
+                from . import live_queue
+                with localcache.connect() as conn:
+                    res = live_queue.enqueue([int(row["track_id"])], conn,
+                                             position="end", source="tui")
+                if res.get("ok"):
+                    self._play_once = True
+                    self._reload_live_queue()
+                    if res.get("duplicate"):
+                        self.notify(f"{row['artist']} - {row['title']} is already queued")
+                    else:
+                        self.notify(f"Enqueued {row['artist']} - {row['title']} "
+                                    f"(queue: {res.get('track_count')})")
+                        self._sync_enqueued_to_ytmusic([row])
+                    return
+            except Exception as exc:
+                log.debug("live queue enqueue failed, falling back to local: %s", exc)
         if not self._queue:
             self._play_once = True
             self._set_queue([row])
@@ -2815,10 +3020,32 @@ class KaraokeTui(App):
         random.shuffle(upcoming)
         self._queue = self._queue[:self._queue_at + 1] + upcoming
         self._render_queue()
+        self._persist_queue()
         self.notify(f"Shuffled {len(upcoming)} upcoming queue items")
 
     def action_clear_queue(self) -> None:
-        """`C`: Clear the current queue."""
+        """`C`: Clear everything after the playing song (live queue + this view).
+
+        Same as the dashboard's Clear: the song that is playing keeps playing.
+        With nothing playing from the queue this view is emptied too.
+        """
+        if self._queue and self._queue_at >= 0:
+            try:
+                from . import live_queue
+                with localcache.connect() as conn:
+                    res = live_queue.clear_upcoming(conn, source="tui")
+                self._reload_live_queue()
+                self.notify(f"Cleared {res.get('removed', 0)} upcoming song(s)")
+                return
+            except Exception as exc:
+                log.debug("live queue clear failed, clearing locally: %s", exc)
+        try:
+            from . import live_queue
+            with localcache.connect() as conn:
+                live_queue.clear_upcoming(conn, source="tui")
+            self._live_queue_seen = localcache.active_queue_updated_at()
+        except Exception as exc:
+            log.debug("live queue clear failed: %s", exc)
         self._queue = []
         self._queue_at = -1
         self._ytmusic_queue_follow = False
@@ -2832,6 +3059,52 @@ class KaraokeTui(App):
         except Exception:
             pass
         self.notify("Queue cleared")
+
+    def _persist_queue(self) -> None:
+        """Write this view's queue to the live queue (it may be an unsaved search list)."""
+        try:
+            localcache.save_active_queue(
+                getattr(self, "_active_playlist_id", ""),
+                getattr(self, "_active_playlist_name", ""),
+                self._queue,
+                current_index=max(0, self._queue_at),
+            )
+            self._live_queue_seen = localcache.active_queue_updated_at()
+        except Exception as exc:
+            log.debug("persist queue failed: %s", exc)
+
+    def _reload_live_queue(self) -> None:
+        """Show the live queue (rows + playing position) as stored in the DB."""
+        saved = localcache.load_active_queue()
+        self._live_queue_seen = float((saved or {}).get("updated_at") or 0.0)
+        rows = (saved or {}).get("rows") or []
+        self._queue = rows
+        self._unfiltered_queue = list(rows)
+        self._queue_at = int((saved or {}).get("current_index", 0) or 0) if rows else -1
+        if getattr(self, "_ytmusic_queue_follow", False):
+            self._ytmusic_video_to_queue_index = self._queue_video_map()
+        try:
+            self.query_one("#queue", DataTable).set_class(bool(rows), "-on")
+        except Exception:
+            pass
+        self._render_queue()
+
+    def _poll_live_queue(self) -> None:
+        """Reload when another surface (dashboard, AI DJ, graph, follower) edited the queue."""
+        try:
+            stamp = localcache.active_queue_updated_at()
+        except Exception:
+            return
+        seen = getattr(self, "_live_queue_seen", None)
+        if seen is None:
+            # First tick: remember, do not clobber what the TUI restored/searched.
+            self._live_queue_seen = stamp
+            return
+        if stamp > seen:
+            try:
+                self._reload_live_queue()
+            except Exception as exc:
+                log.debug("live queue reload failed: %s", exc)
 
     def action_suggest_queue(self) -> None:
         """`G`: keep the vibe going — append tracks that fit the whole queue.
@@ -2907,8 +3180,8 @@ class KaraokeTui(App):
             target_label = f"{song.get('artist')} - {song.get('title')}"
         elif self._current_track_id is not None:
             target_id = self._current_track_id
-            if self._song:
-                target_label = f"{self._song.get('artist')} - {self._song.get('title')}"
+            if getattr(self._det, "artist", None) and getattr(self._det, "title", None):
+                target_label = f"{self._det.artist} - {self._det.title}"
             else:
                 target_label = f"track #{target_id}"
         elif self._queue and self._queue_at < len(self._queue):
@@ -3438,9 +3711,24 @@ class KaraokeTui(App):
                     label = classification_line(
                         localcache.genre_for(track_id, conn),
                         localcache.tone_for(track_id, conn))
+                    mood = mood_line(track_id, conn)
+                    if mood:
+                        label = f"{label} · {mood}" if label else mood
         except Exception:
             log.debug("could not read back the sampled label", exc_info=True)
         summary = f"{artist} - {title}: {key}, {bpm} BPM"
+        # The excerpt covers key, tempo and a genre; the mood timeline, chords
+        # and lyric sync need the whole song. Hand it to the ingest radio mode
+        # uses, which fetches what is missing.
+        try:
+            from . import song_finder
+
+            done = song_finder.ensure_processed(artist, title)
+        except Exception:
+            log.debug("sample: ingest hand-off failed", exc_info=True)
+            done = "failed"
+        if done == "queued-full":
+            summary += " · full processing queued"
         self.call_from_thread(self.notify,
                               f"{summary} · {label}" if label else summary)
         # The analysis panel reads from the DB, so refresh it now the row exists.
@@ -3616,6 +3904,15 @@ class KaraokeTui(App):
         artist, title, url = self._current_song
         self._postprocess_enqueued.discard((artist.lower(), title.lower()))
         ok, message = self.approve_postprocess(artist, title, url)
+        self.notify(message, severity="information" if ok else "warning")
+
+    def action_process_chords(self) -> None:
+        """`P`: re-detect the chords of whatever is playing (and its mood)."""
+        if not self._current_song:
+            self.notify("Nothing playing", severity="warning")
+            return
+        artist, title, url = self._current_song
+        ok, message = self.process_chords(artist, title, url)
         self.notify(message, severity="information" if ok else "warning")
 
     def action_browse_recordings(self) -> None:
@@ -4307,13 +4604,14 @@ class KaraokeTui(App):
             # falling back to the session default when none has been saved.
             self._current_track_id = self._resolve_track_id(det, artist, title, conn)
             self._sync_queue_to_detection(det, self._current_track_id)
+            effective_offset_mode = "video" if getattr(det, "media_type", "") == "video" else det.mode
             saved = (
-                localcache.get_sync_offset(self._current_track_id, conn, det.mode)
+                localcache.get_sync_offset(self._current_track_id, conn, effective_offset_mode)
                 if self._current_track_id is not None else None
             )
             self._sync_offset = saved if saved is not None else _default_sync_offset(det.mode)
             self._offset_dirty = False
-            self._offset_mode = det.mode
+            self._offset_mode = effective_offset_mode
             # Needed by mic_elapsed to wrap the dead-reckoned playhead on repeat.
             self._track_duration = self._load_duration(self._current_track_id, conn)
             # Radio identifies songs MPRIS never sees, so this is where a
@@ -4362,6 +4660,7 @@ class KaraokeTui(App):
         # Remembered so `A` can post-process whatever is playing without
         # re-resolving it.
         self._current_song = (display_artist, display_title, det.url or "")
+        self._sync_queue_highlight(display_artist, display_title, det.url or "")
         self._refresh_cover_art(det.url or "")
         if lyrics is not None and (lyrics.synced_raw or lyrics.plain):
             self._last_error = ""      # resolved fine; drop any stale error
@@ -4398,10 +4697,11 @@ class KaraokeTui(App):
                 lyrics_widget.border_subtitle = f"synced · {lyrics.source if lyrics else ''}"
             except Exception:
                 pass
+            mtype_tag = f" [{det.media_type}]" if getattr(det, "media_type", "") else ""
             now.update(
                 f"{banner}\n"
                 f"{det.mode} · {det.player or '—'} · {keybpm_line} · "
-                f"{lyrics.source} · offset {self._sync_offset:+.1f}s (, / .)"
+                f"{lyrics.source}{mtype_tag} · offset {self._sync_offset:+.1f}s (, / .)"
             )
         elif state == "unsynced":
             # Words without timings. Previously this fell through to "no
@@ -4640,6 +4940,22 @@ class KaraokeTui(App):
                     genre = str(localcache.genre_for(self._current_track_id, conn) or "")
             except Exception:
                 pass
+                
+        chord_cpm = None
+        fifth_ratio = None
+        if self._current_track_id is not None:
+            try:
+                from . import osclient
+                from .key_progression import PROGRESSION_INDEX, doc_id
+                client = osclient.client()
+                if client:
+                    resp = client.get(index=PROGRESSION_INDEX, id=doc_id(self._current_track_id), ignore=404)
+                    if resp and resp.get("found"):
+                        src = resp["_source"]
+                        chord_cpm = src.get("chord_changes_per_minute")
+                        fifth_ratio = src.get("fifth_ratio")
+            except Exception:
+                pass
 
         if getattr(self, "_mood_pixels", None):
             try:
@@ -4678,6 +4994,8 @@ class KaraokeTui(App):
                     mood=profile.dominant,
                     genre=genre,
                     energy=energy,
+                    chord_cpm=chord_cpm,
+                    fifth_ratio=fifth_ratio,
                 )
                 visual_panel.update(dance)
             except Exception:

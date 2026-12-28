@@ -1,0 +1,37 @@
+# OpenSearch Dashboards values for the local kind cluster (dev only).
+# Security plugin ON: logs in to OpenSearch as `kibanaserver`; people log in to Dashboards with their OpenSearch user.
+# Exposed to the host on 127.0.0.1:5601 via karaoke-dashboards-forward.service.
+opensearchHosts: "http://opensearch-cluster-master:9200"
+replicaCount: 1
+
+extraEnvs:
+  - name: OSD_USER
+    valueFrom: {secretKeyRef: {name: opensearch-dashboards-credentials, key: username}}
+  - name: OSD_PASS
+    valueFrom: {secretKeyRef: {name: opensearch-dashboards-credentials, key: password}}
+  - name: OSD_COOKIE
+    valueFrom: {secretKeyRef: {name: opensearch-dashboards-credentials, key: cookie}}
+
+config:
+  opensearch_dashboards.yml: |
+    server.name: karaoke-dashboards
+    server.host: "0.0.0.0"
+    opensearch.hosts: ["http://opensearch-cluster-master:9200"]
+    opensearch.username: "${OSD_USER}"
+    opensearch.password: "${OSD_PASS}"
+    opensearch.requestHeadersAllowlist: ["authorization", "securitytenant"]
+    opensearch_security.cookie.password: "${OSD_COOKIE}"
+    opensearch_security.cookie.secure: false          # plain HTTP until TLS terminates at the gateway
+    opensearch_security.multitenancy.enabled: false   # one global tenant: keeps the existing saved objects where they are
+
+service:
+  type: ClusterIP
+  port: 5601
+
+resources:
+  requests:
+    cpu: "100m"
+    memory: "512Mi"
+  limits:
+    cpu: "1000m"
+    memory: "1Gi"

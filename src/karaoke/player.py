@@ -236,8 +236,13 @@ def get_synced(
     force_transcribe: bool = False,
     lyrics_file: Optional[str] = None,
     stats_mode: Optional[str] = None,
+    queue_postprocess: bool = True,
 ) -> Lyrics:
-    """Return synced lyrics, checking caches before going online."""
+    """Return synced lyrics, checking caches before going online.
+
+    ``queue_postprocess=False`` leaves queueing to the caller -- radio mode
+    queues the full chain itself (see :func:`song_finder.ensure_processed`).
+    """
     from . import localcache
 
     artist, title, album, duration = ref.artist, ref.title, ref.album, ref.duration
@@ -277,7 +282,7 @@ def get_synced(
                                       total_duration=duration)
             plain_out, source = known_good, "whisper_aligned"
         else:
-            lrc = transcribe_to_lrc(audio_path)
+            lrc = transcribe_to_lrc(audio_path, artist=artist, title=title, album=album)
             plain_out = "\n".join(t for _, t in parse_lrc(lrc))
             source = "whisper"
 
@@ -320,7 +325,7 @@ def get_synced(
         try:
             from .whisper_sync import transcribe_to_lrc
 
-            lrc = transcribe_to_lrc(audio_path)
+            lrc = transcribe_to_lrc(audio_path, artist=artist, title=title, album=album)
             if lrc.strip():
                 ly = Lyrics(
                     plain="\n".join(t for _, t in parse_lrc(lrc)),
@@ -359,11 +364,12 @@ def get_synced(
         # radio/player never got analysed and the backlog grew every session.
         # enqueue_if_needed is best-effort, bounded, and publishes nothing when
         # the track is already complete.
-        try:
-            from .postprocess_queue import enqueue_if_needed
-            enqueue_if_needed(artist, title, ref.url or "")
-        except Exception:
-            pass
+        if queue_postprocess:
+            try:
+                from .postprocess_queue import enqueue_if_needed
+                enqueue_if_needed(artist, title, ref.url or "")
+            except Exception:
+                pass
 
     return ly
 
@@ -742,17 +748,79 @@ def play_offset_synced(
         console.print("\n[dim]stopped[/]")
 
 
+def _song_length(ref, ly) -> Optional[float]:
+    """The song's length for scan planning: the lyrics source, else the library."""
+    if ly is not None and getattr(ly, "duration", None):
+        return float(ly.duration)
+    try:
+        from . import localcache
+
+        with localcache.connect() as conn:
+            tid = localcache.find_track_id_relaxed(ref.artist, ref.title, conn)
+            if tid is None:
+                return None
+            row = conn.execute("SELECT duration FROM tracks WHERE track_id = %s",
+                               (tid,)).fetchone()
+            seconds = float(row["duration"]) if row and row["duration"] else None
+    except Exception:
+        return None
+    # A full-album upload is not the song's length.
+    return seconds if seconds and seconds < 1500 else None
+
+
+#: How long radio keep-going waits for a newly heard song's vectors (it is
+#: queued for full processing on first hearing) before giving up on it.
+RADIO_KEEP_GOING_WAIT_S = 600.0
+
+
+def _radio_still_hears(artist: str, title: str) -> bool:
+    """True while the radio listener's current song is still this one."""
+    from . import live_state
+
+    cur = live_state.current()
+    if not cur:
+        return False
+    norm = lambda s: str(s or "").strip().casefold()  # noqa: E731
+    return norm(cur.get("artist")) == norm(artist) and norm(cur.get("title")) == norm(title)
+
+
+def _ensure_in_library(artist: str, title: str) -> None:
+    """Best-effort: add a radio song to the library and queue its processing."""
+    from . import localcache
+    from .logger import log
+
+    try:
+        from .song_finder import ensure_processed
+
+        outcome = ensure_processed(artist, title)
+        localcache.log_event("radio", f"library_{outcome}", artist=artist, title=title)
+    except Exception:
+        log.debug("radio: could not queue %s - %s", artist, title, exc_info=True)
+    try:
+        from . import collection
+
+        collection.radio_keep_going_refill(
+            artist, title, wait_for_ready_s=RADIO_KEEP_GOING_WAIT_S,
+            poll_interval_s=15.0, still_current=lambda: _radio_still_hears(artist, title))
+    except Exception:
+        log.debug("radio: keep-going refill failed for %s - %s", artist, title, exc_info=True)
+
+
 def play_radio_synced(
     *,
     mic: bool = True,
     record: bool = False,
     reidentify_interval: float = 30.0,
+    fixed_scan: bool = False,
     extra_latency: float = 0.0,
     listen_timeout: int = 30,
 ) -> None:  # pragma: no cover - interactive/live
     """Continuously follow live audio (radio/room): identify, sync, re-lock.
 
-    Runs a background thread that re-identifies every `reidentify_interval`s.
+    Runs a background thread that re-identifies the playing song. By default
+    the next scan is planned from the song's position and length, with an
+    early scan when the music fades or stops (:mod:`karaoke.songwatch`);
+    ``fixed_scan`` restores the old rhythm of every `reidentify_interval`s.
     Each result either re-anchors the current song (drift correction) or, if the
     song changed, swaps in new lyrics. Between/over speech it keeps the last song
     and shows a listening hint. Ctrl-C to stop.
@@ -825,10 +893,26 @@ def play_radio_synced(
         "offset_mono": time.monotonic(),
         "status": "listening…",
         "has_lyrics": False,
+        "duration": None,    # song length, for planning the next scan
+        "next_scan_mono": None,
+        "scan_reason": "",
     }
     lock = threading.Lock()
     stop = threading.Event()
     nudge = [float(extra_latency)]  # live per-line adjustment (v/b keys)
+
+    def publish_live() -> None:
+        """Tell views in other processes (ctrl-api's /mood) where we are."""
+        from . import live_state
+
+        with lock:
+            snapshot = dict(state)
+        live_state.publish(
+            "radio", artist=snapshot["artist"], title=snapshot["title"],
+            offset=snapshot["offset"] if snapshot["key"] else None,
+            offset_mono=snapshot["offset_mono"] if snapshot["key"] else None,
+            nudge=nudge[0], status=snapshot["status"], session_id=session_id,
+            recording_id=rec_state["recording_id"])
 
     def apply(ref) -> None:
         """Fold a fresh identification into shared state."""
@@ -845,6 +929,7 @@ def play_radio_synced(
                 state["offset"] = ref.offset
                 state["offset_mono"] = ref.offset_mono
                 state["status"] = "in sync"
+            publish_live()
             localcache.log_event("radio", "relock", artist=ref.artist, title=ref.title)
             localcache.record_radio_track(session_id, ref.artist, ref.title, offset_s=ref.offset)
             if rec_state["is_recording"] and rec_state["recording_id"] is not None:
@@ -858,7 +943,13 @@ def play_radio_synced(
         localcache.log_event(
             "radio", "discover", artist=ref.artist, title=ref.title, source="songrec"
         )
-        ly = get_synced(ref, stats_mode="radio")
+        ly = get_synced(ref, stats_mode="radio", queue_postprocess=False)
+        # Every song radio hears joins the library fully processed -- also the
+        # ones without lyrics, which get_synced never stores. Off the
+        # identifier's critical path: the lyrics above are what the singer
+        # is waiting for.
+        threading.Thread(target=_ensure_in_library, args=(ref.artist, ref.title),
+                         daemon=True).start()
         tl = timeline_from_lyrics(ly)
         localcache.log_event(
             "radio", "play", artist=ref.artist, title=ref.title,
@@ -882,18 +973,50 @@ def play_radio_synced(
             state["offset"] = ref.offset
             state["offset_mono"] = ref.offset_mono
             state["has_lyrics"] = bool(tl.lines)
+            state["duration"] = _song_length(ref, ly)
             state["status"] = "in sync" if tl.lines else "no synced lyrics for this track"
+        publish_live()
 
     def identifier() -> None:
-        # First pass immediately, then every interval.
-        while not stop.is_set():
-            try:
-                ref = identify_live(mic=mic, timeout=listen_timeout)
-                apply(ref)
-            except Exception as e:  # keep the loop alive on transient errors
+        from . import songwatch
+        from .identify import _default_source
+
+        # First pass immediately; then planned (or fixed, with --fixed-scan).
+        plan = songwatch.ScanPlan()
+        watcher = None
+        if not fixed_scan:
+            watcher = songwatch.ChangeWatcher(_default_source(mic) or "", mic=mic).start()
+        try:
+            while not stop.is_set():
+                matched = False
+                try:
+                    with lock:
+                        before = state["key"]
+                    ref = identify_live(mic=mic, timeout=listen_timeout)
+                    apply(ref)
+                    matched = bool(ref is not None and ref.title and ref.offset is not None)
+                    if matched and watcher is not None and state["key"] != before:
+                        watcher.song_matched()
+                except Exception as e:  # keep the loop alive on transient errors
+                    with lock:
+                        state["status"] = f"identify error: {e}"
+                if fixed_scan:
+                    wait, reason = reidentify_interval, "fixed"
+                elif matched:
+                    wait = plan.after_match(elapsed_now(), state["duration"])
+                    reason = plan.reason
+                else:
+                    wait, reason = plan.after_miss(), plan.reason
                 with lock:
-                    state["status"] = f"identify error: {e}"
-            stop.wait(reidentify_interval)
+                    state["next_scan_mono"] = time.monotonic() + wait
+                    state["scan_reason"] = reason
+                woke = songwatch.wait_for_next_scan(stop, wait, watcher)
+                if woke == "end":
+                    with lock:
+                        state["scan_reason"] = "song ended early"
+        finally:
+            if watcher is not None:
+                watcher.stop()
 
     def elapsed_now() -> float:
         return state["offset"] + (time.monotonic() - state["offset_mono"]) + nudge[0]
@@ -925,7 +1048,13 @@ def play_radio_synced(
             rec_indicator = f"  ·  [bold red]● REC #{rec_state['recording_id']} ({m:02d}:{s:02d})[/bold red]"
         else:
             rec_indicator = "  ·  [dim]rec: off (r)[/dim]"
-        foot = f"{mood}  ·  {status}{rec_indicator}"
+        with lock:
+            next_mono, scan_reason = state["next_scan_mono"], state["scan_reason"]
+        scan_hint = ""
+        if next_mono is not None:
+            left = max(0, int(next_mono - time.monotonic()))
+            scan_hint = f"  ·  next scan {left // 60}:{left % 60:02d} ({scan_reason})"
+        foot = f"{mood}  ·  {status}{scan_hint}{rec_indicator}"
         if abs(n) > 1e-6:
             foot += f"  ·  nudge {n:+.1f}s"
         foot += "  ·  " + _NUDGE_HINT + " · r rec"
@@ -936,6 +1065,7 @@ def play_radio_synced(
     console.print(f"[bold cyan]Radio karaoke[/] (session #{session_id})  [dim](listening — v/b nudge, r rec, q to stop)[/]")
     th = threading.Thread(target=identifier, daemon=True)
     th.start()
+    last_publish = 0.0
     try:
         with _KeyReader() as keys, \
                 Live(frame(), console=console, refresh_per_second=10, screen=False) as live:
@@ -964,10 +1094,18 @@ def play_radio_synced(
                     elif k == "0":  # reset nudge to the CLI-provided baseline
                         nudge[0] = float(extra_latency)
                 live.update(frame())
+                # A heartbeat, and the nudge within one: v/b change the
+                # playhead other views reckon from.
+                if k or time.monotonic() - last_publish >= 2.0:
+                    publish_live()
+                    last_publish = time.monotonic()
                 time.sleep(0.05)
     except KeyboardInterrupt:
         console.print("\n[dim]stopped[/]")
     finally:
+        from . import live_state
+
+        live_state.clear("radio")
         stop.set()
         if rec_state["is_recording"]:
             _stop_recording()

@@ -10,7 +10,10 @@ Type=simple
 WorkingDirectory=/home/tina/karaoke
 # Keep the AMQP (5672) and management (15672) ports reachable from the host so
 # the post-process worker and enqueue scripts can talk to the in-cluster broker.
-ExecStart=/usr/bin/kubectl --context kind-karaoke -n karaoke port-forward svc/rabbitmq 5672:5672 15672:15672
+# The context follows ~/.config/karaoke/active-cluster (written by scripts/kind_bg/switch.sh), so a blue/green rotation
+# does not strand this unit on a deleted cluster; falls back to kind-karaoke-green. The services themselves reach the
+# broker via the NodePort name (mq.active.karaoke.internal:30567 / mgmt :30156); this forward is only for localhost use.
+ExecStart=/bin/bash -c 'ctx=$(sed -n "s/^context=//p" "$HOME/.config/karaoke/active-cluster" 2>/dev/null); [ -n "$ctx" ] || ctx=kind-karaoke-green; exec /usr/bin/kubectl --context "$ctx" -n karaoke port-forward svc/rabbitmq 5672:5672 15672:15672'
 Restart=always
 RestartSec=5
 SyslogIdentifier=karaoke-mq-forward

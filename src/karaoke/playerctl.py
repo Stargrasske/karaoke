@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 from .identify import SongRef, parse_query
+from .lyrics import strip_outer_quotes
 
 
 @dataclass(frozen=True)
@@ -30,8 +31,8 @@ class PlayerMetadata:
 
 
 def _clean_piece(text: str) -> str:
-    """Trim whitespace and common quote wrappers from player metadata."""
-    return (text or "").strip().strip('"\u201c\u201d\u2018\u2019')
+    """Trim whitespace and balanced outer quote wrappers from player metadata."""
+    return strip_outer_quotes(text)
 
 
 # Site suffixes browsers append to the tab title, e.g. " - YouTube".
@@ -136,11 +137,20 @@ def _metadata_format() -> str:
 
 
 def list_players() -> list[str]:
-    """MPRIS names of every player playerctl can see."""
+    """MPRIS names of every external player playerctl can see.
+
+    Excludes ``karaoke`` (our own virtual MPRIS controller service from
+    :mod:`karaoke.mpris_service`) so the platform never mistakes its own
+    ``Karaoke - Idle`` placeholder for an active desktop media player.
+    """
     out = _run(["playerctl", "--list-all"])
     if not out:
         return []
-    return [line.strip() for line in out.splitlines() if line.strip()]
+    return [
+        line.strip()
+        for line in out.splitlines()
+        if line.strip() and not line.strip().lower().startswith("karaoke")
+    ]
 
 
 def playing_players() -> list[str]:
@@ -154,8 +164,12 @@ def playing_players() -> list[str]:
     """
     names = list_players()
     if len(names) < 2:
-        # Nothing to disambiguate; skip the per-player probes. This is the hot
-        # path (detection runs on a 1.5s timer) and the common case.
+        if not names:
+            return []
+        # If the single player is chromium / chrome / browser, it might be a paused kiosk tab
+        p0 = names[0].lower()
+        if "chrom" in p0 or "browser" in p0:
+            return [names[0]] if (status(names[0]) or "").strip() == "Playing" else []
         return names
     return [n for n in names if (status(n) or "").strip() == "Playing"]
 

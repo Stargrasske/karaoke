@@ -1,4 +1,8 @@
 import os
+
+# Never pick up the developer's rendered OpenBao secrets (src/karaoke/__init__.py loads them): tests must be hermetic.
+os.environ["KARAOKE_SECRETS_ENV"] = "/nonexistent/secrets.env"
+
 import pytest
 import psycopg
 import psycopg_pool
@@ -70,3 +74,24 @@ def clear_db():
                 END $$;
             """)
         conn.commit()
+
+
+@pytest.fixture(autouse=True)
+def no_live_broker(monkeypatch):
+    """No test publishes a real Celery task.
+
+    The database is a test one, but the broker is not: a test that let a
+    publish through queued "A - B" on the live RabbitMQ, and the live worker
+    then searched YouTube and added that song to the real library. A test that
+    asserts on publishing patches the task or ``apply_async`` itself, which
+    overrides this.
+    """
+    from unittest.mock import MagicMock
+    try:
+        from celery.app.task import Task
+    except ImportError:
+        # The API-only CI job runs without Celery: nothing to publish with.
+        return
+
+    monkeypatch.setattr(Task, "apply_async",
+                        lambda self, *a, **k: MagicMock(id="test-no-broker"))

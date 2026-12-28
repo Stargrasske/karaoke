@@ -33,8 +33,7 @@ plugins:
           paths: [src]
           options:
             show_source: false
-  - mermaid2:
-      javascript: "https://unpkg.com/mermaid/dist/mermaid.min.js"
+  - mermaid2
   - glightbox
   - mkdocs_graphviz
 
@@ -60,12 +59,15 @@ markdown_extensions:
 
 extra_javascript:
   - https://cdn.jsdelivr.net/gh/rod2ik/cdn@main/mkdocs/javascripts/mkdocs-graphviz.js
+  # This allows Mermaid to render correctly in the browser
+  - https://unpkg.com/mermaid/dist/mermaid.min.js
 
 nav:
   - Overview: index.md
   - Quickstart runbook: howto-quickstart-runbook.md
   - Architecture: architecture.md
   - Services & Topology: platform-services.md
+  - Blue/green kind upgrade: howto-blue-green-kind-upgrade.md
   - Storage & Data:
       - Database backend: database.md
       - Cache schema: cache-schema.md
@@ -73,9 +75,15 @@ nav:
       - Bulk ingestion: ingestion.md
   - API reference: api.md
   - Control API: control-api.md
+  - Live auto-captions: live-captions.md
   - Karaoke DJ & MCP: mcp-server.md
+  - Configuring AI providers: howto-configure-ai-providers.md
+  - Choosing the AI DJ model: dj-model-benchmark.md
+  - Next-song suggestion weights: next-song-suggestion.md
+  - Smart playlists: smart-playlists.md
   - systemd services: howto-systemd-services.md
   - Post-processing: howto-post-processing.md
+  - Audio vs video lyrics sync: av-sync.md
   - Event hooks: howto-events.md
   - Workflow poc: workflow.md
   - Makefile targets: makefile-targets.md
@@ -94,19 +102,31 @@ nav:
   - Browser cookies: browser-cookies.md
   - Search and weights: search.md
   - Vectors: vectors.md
+  - Artist vector retrieval prototype: artist-retrieval-benchmark.md
   - Search how-to: search-howto.md
   - Troubleshooting: troubleshooting.md
   - Plans & Design:
       - Roadmap / TODO: todo.md
-      - Vector search plan: vector-search-plan.md
-      - Browse mode enhancements plan: browse_mode_enhancements_plan.md
-      - Lyrics waterfall timed detection plan: lyrics_waterfall_timed_detection_plan.md
+      - Disk chord backfill plan: disk_chord_backfill_plan.md
       - Chromecast dual playback plan: chromecast_dual_playback_and_two_part_experience_plan.md
-      - Doc workflow plan: design/documentation-agent-workflow-plan.md
-      - Events & Postgres migration plan: events_and_postgres_plan.md
-      - Saved playlists Postgres migration plan: saved_playlists_postgres_migration_plan.md
       - TUI first concept: design/karaoke-tui-first-concept.md
+      - Archive (implemented, kept for history):
+          - Artist identity and metadata plan: archive/artist_metadata_plan.md
+          - Vector search plan: archive/vector-search-plan.md
+          - Browse mode enhancements plan: archive/browse_mode_enhancements_plan.md
+          - Lyrics waterfall timed detection plan: archive/lyrics_waterfall_timed_detection_plan.md
+          - Doc workflow plan: archive/design__documentation-agent-workflow-plan.md
+          - Events & Postgres migration plan: archive/events_and_postgres_plan.md
+          - Saved playlists Postgres migration plan: archive/saved_playlists_postgres_migration_plan.md
+          - scan_track MCP tool plan: archive/scan_track_mcp_tool_plan.md
+          - A/V waveform sync plan: archive/av-sync-plan.md
   - Releases:
+      - Overview (read this first): releases/index.md
+      - Version 1.4.0: releases/1.4.0.md
+      - Version 1.3.0: releases/1.3.0.md
+      - Version 1.2.0: releases/1.2.0.md
+      - Version 1.1.0: releases/1.1.0.md
+      - Version 1.0.0: releases/1.0.0.md
       - Version 0.9.1: releases/0.9.1.md
       - Version 0.9.0: releases/0.9.0.md
       - Version 0.8.0: releases/0.8.0.md

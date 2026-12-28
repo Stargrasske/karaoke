@@ -104,6 +104,20 @@ def lines_to_lrc(lines: list[tuple[float, str]]) -> str:
     return "\n".join(out)
 
 
+#: Loaded models, one per (size, compute type) per process. Loading on every
+#: call left each long-lived Celery worker holding several copies.
+_MODELS: dict[tuple[str, str], Any] = {}  # Any: faster_whisper is imported lazily
+
+
+def _model(model_size: str, compute_type: str) -> Any:  # Any: see _MODELS
+    key = (model_size, compute_type)
+    if key not in _MODELS:
+        from faster_whisper import WhisperModel
+
+        _MODELS[key] = WhisperModel(model_size, device="cpu", compute_type=compute_type)
+    return _MODELS[key]
+
+
 def transcribe_to_words(
     audio_path: str,
     *,
@@ -112,6 +126,7 @@ def transcribe_to_words(
     language: Optional[str] = None,
     compute_type: str = "int8",
     vad_filter: bool = False,
+    temperature: Optional[Any] = None,
 ) -> list[Word]:
     """Transcribe an audio file to timestamped words using faster-whisper.
 
@@ -120,13 +135,21 @@ def transcribe_to_words(
     OFF by default: faster-whisper's Silero VAD over-filters singing/quiet
     intros and can discard the entire track.
 
+    `temperature` is left at faster-whisper's own default (a fallback ladder)
+    unless a caller passes one explicitly -- a scalar like `0.0` disables that
+    ladder for a more reproducible transcript (still not fully deterministic
+    across installs/hardware), which callers that need stable anchor
+    timestamps across repeated runs (rather than top transcription quality)
+    should pass.
+
     Word timings are the useful product — Whisper's *words* on music are
     unreliable, but its *rhythm* is good. Callers that hold the real lyrics can
     align them onto these timings; see :mod:`karaoke.lyric_align`.
     """
-    from faster_whisper import WhisperModel
-
-    model = WhisperModel(model_size, device="cpu", compute_type=compute_type)
+    model = _model(model_size, compute_type)
+    transcribe_kwargs: dict[str, Any] = {}
+    if temperature is not None:
+        transcribe_kwargs["temperature"] = temperature
     segments, _info = model.transcribe(
         audio_path,
         initial_prompt=text,
@@ -139,6 +162,7 @@ def transcribe_to_words(
         # is where the worst artifacts come from on music: an intro or an
         # instrumental break gets a plausible-looking line attached to it.
         hallucination_silence_threshold=2.0,
+        **transcribe_kwargs,
     )
     words: list[Word] = []
     for seg in segments:
@@ -161,6 +185,10 @@ def transcribe_to_lrc(
     language: Optional[str] = None,
     compute_type: str = "int8",
     vad_filter: bool = False,
+    temperature: Optional[Any] = None,
+    artist: Optional[str] = None,
+    title: Optional[str] = None,
+    album: Optional[str] = None,
 ) -> str:
     """Transcribe an audio file to LRC text using faster-whisper.
 
@@ -168,19 +196,24 @@ def transcribe_to_lrc(
     post-hoc dedup pass drops adjacent repeats, and
     :mod:`karaoke.whisper_clean` removes artifacts and runaway repetition --
     this path is used when nothing else has the words, so nothing else will
-    catch them. Returns an LRC string (may be empty).
+    catch them. When ``artist``/``title``/``album`` are given, a leading run
+    of lines that just speaks the track's own metadata (some audio files open
+    with a spoken promo announcement before the song starts) is dropped too
+    -- see :func:`karaoke.whisper_clean.drop_spoken_metadata_intro`. Returns
+    an LRC string (may be empty).
     """
     words = transcribe_to_words(
         audio_path, text=text, model_size=model_size, language=language,
-        compute_type=compute_type, vad_filter=vad_filter,
+        compute_type=compute_type, vad_filter=vad_filter, temperature=temperature,
     )
     lines = _dedup_adjacent(group_words_to_lines(words))
     # Where Whisper is the only source of words there is nothing to corroborate
     # them against, so the artifacts have to be filtered on their own terms:
     # note glyphs over instrumentals, bracketed stage directions, and the same
     # phrase repeated past anything a chorus does.
-    from .whisper_clean import is_artifact, drop_runaway_repeats
+    from .whisper_clean import is_artifact, drop_runaway_repeats, drop_spoken_metadata_intro
 
+    lines = drop_spoken_metadata_intro(lines, artist=artist, title=title, album=album)
     kept = [(t, txt) for t, txt in lines if not is_artifact(txt)]
     texts = drop_runaway_repeats([txt for _, txt in kept])
     remaining = list(texts)

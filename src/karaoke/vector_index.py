@@ -47,16 +47,26 @@ def _embedding_text(row: Any) -> str:
     return f"{row['title']} {row['artist']} {row['album'] or ''}".strip()
 
 
-def iter_track_rows(conn: Any) -> Iterable[Any]:
-    """Yield one row per SQLite track with preferred source, approved lyrics, and audio genre."""
+def iter_track_rows(conn: Any, track_id: Optional[int] = None, track_ids: Optional[list[int]] = None) -> Iterable[Any]:
+    """Yield one row per DB track with preferred source, approved lyrics, and audio genre.
+
+    ``track_id`` or ``track_ids`` narrows the scan, so post-processing or gap-fills can
+    index only what they just finished without rebuilding the whole index.
+    """
     cur = conn.cursor()
     has_track_genre = localcache.table_exists(conn, "track_genre")
 
-    genre_cols = "tg.genre AS audio_genre, tg.runner_up AS audio_genre_runner_up" if has_track_genre else "'' AS audio_genre, '' AS audio_genre_runner_up"
+    genre_cols = ("tg.genre AS audio_genre, tg.runner_up AS audio_genre_runner_up, "
+                  "tg.score AS audio_genre_score, tg.runner_up_score AS audio_genre_runner_up_score"
+                  if has_track_genre else
+                  "'' AS audio_genre, '' AS audio_genre_runner_up, "
+                  "NULL AS audio_genre_score, NULL AS audio_genre_runner_up_score")
     genre_join = "LEFT JOIN track_genre tg ON tg.track_id = t.track_id" if has_track_genre else ""
+    has_year = localcache.table_exists(conn, "track_year")
+    year_col = "ty.year AS release_year," if has_year else "NULL AS release_year,"
+    year_join = "LEFT JOIN track_year ty ON ty.track_id = t.track_id" if has_year else ""
 
-    cur.execute(
-        f"""
+    query = f"""
         SELECT
             t.track_id,
             t.artist,
@@ -69,9 +79,15 @@ def iter_track_rows(conn: Any) -> Iterable[Any]:
             l.source AS lyrics_source,
             l.synced_lyrics,
             l.plain_lyrics,
-            {genre_cols}
+            {genre_cols},
+            {year_col}
+            tm.mood_version, tm.summary AS mood_summary,
+            tc.chords_version, tc.harmony AS chord_harmony
         FROM tracks t
         {genre_join}
+        {year_join}
+        LEFT JOIN track_moods tm ON tm.track_id = t.track_id
+        LEFT JOIN track_chords tc ON tc.track_id = t.track_id
         LEFT JOIN sources s ON s.source_id = (
             SELECT source_id FROM sources
             WHERE track_id = t.track_id
@@ -89,10 +105,185 @@ def iter_track_rows(conn: Any) -> Iterable[Any]:
             ORDER BY lyric_id DESC
             LIMIT 1
         )
-        ORDER BY t.artist, t.title
         """
-    )
+    if track_id is not None:
+        query += " WHERE t.track_id = %s ORDER BY t.artist, t.title"
+        cur.execute(query, (track_id,))
+    elif track_ids:
+        query += " WHERE t.track_id = ANY(%s) ORDER BY t.artist, t.title"
+        cur.execute(query, (track_ids,))
+    else:
+        query += " ORDER BY t.artist, t.title"
+        cur.execute(query)
+
     yield from cur.fetchall()
+
+
+def index_track(track_id: int, *, conn: Any = None, os_client: Any = None,
+                embed: bool = True) -> bool:
+    """Index a single track's document into OpenSearch.
+
+    The per-track counterpart to ``rebuild_from_db``: post-processing has
+    just changed one track and needs that one document refreshed, not a full
+    library rebuild. Returns False when there is nothing to write or the
+    cluster is unreachable, so callers can treat it as best-effort.
+    """
+    from .logger import log
+
+    own_conn = conn is None
+    c = conn or localcache.connect()
+    try:
+        if os_client is None:
+            from .osclient import client as get_os_client
+            os_client = get_os_client()
+        if os_client is None:
+            log.debug("vector index: no OpenSearch client for track %s", track_id)
+            return False
+        rows = list(iter_track_rows(c, track_id=track_id))
+        if not rows:
+            log.debug("vector index: track %s not found", track_id)
+            return False
+        doc = build_track_doc(rows[0], embed=embed)
+        os_client.index(index=settings.index_name,
+                        id=track_doc_id(track_id), body=doc)
+        return True
+    finally:
+        if own_conn:
+            c.close()
+
+
+#: Every search field ``genre_fields`` can write; clearing a verdict removes all of them.
+GENRE_FIELDS = ("genre", "genre_score", "genre_runner_up", "genre_runner_up_score",
+                "audio_genre", "audio_genre_runner_up")
+
+
+def genre_fields(genre: Any, score: Any, runner_up: Any, runner_up_score: Any) -> dict[str, Any]:
+    """The CLAP zero-shot genre verdict as search fields.
+
+    ``genre`` and ``genre_score`` are the verdict itself (what
+    ``scripts/label_genres.py`` has always mirrored onto the document), and
+    ``audio_genre*`` repeat it under the audio_* names. A blank verdict -- the
+    track matched no label -- yields no genre field at all, so a facet never
+    counts an empty string as a genre.
+    """
+    if not genre:
+        return {}
+    out: dict[str, Any] = {"genre": genre, "audio_genre": genre}
+    if score is not None:
+        out["genre_score"] = float(score)
+    if runner_up:
+        out["genre_runner_up"] = runner_up
+        out["audio_genre_runner_up"] = runner_up
+        if runner_up_score is not None:
+            out["genre_runner_up_score"] = float(runner_up_score)
+    return out
+
+
+#: Every search field ``audio_analysis_fields`` can write (reconcile removes stale ones).
+AUDIO_ANALYSIS_FIELDS = (
+    "mood_version", "audio_mood", "audio_feeling", "mood_arc", "feeling_arc",
+    "mood_swing_count", "mood_swings_per_minute", "mood_borderline_share",
+    "mood_share_happy", "mood_share_angry", "mood_share_tender", "mood_share_sad",
+    "chords_version", "harmony_style", "key_mode", "key_tonic", "blues_score",
+    "dominant_share", "cadences_per_minute", "fifth_chains_per_minute", "ii_v_i",
+    "tritone_subs", "secondary_dominants", "backdoor", "andalusian",
+)
+
+
+def audio_analysis_fields(mood_version: Any, mood_summary: Any,
+                          chords_version: Any, chord_harmony: Any) -> dict[str, Any]:
+    """Flat search fields from the stored Mood v2 and Chords v2 timelines.
+
+    Only rows at the current version are used: an older mood or chord row was
+    made by different rules and would put two incompatible scales in one chart.
+    Missing data yields no field at all, so ``exists`` queries and dashboard
+    coverage counts stay honest.
+    """
+    from .chords import CHORDS_VERSION
+    from .mood_timeline import MOOD_VERSION
+
+    out: dict[str, Any] = {}
+    m = mood_summary if isinstance(mood_summary, dict) else None
+    if m and mood_version == MOOD_VERSION:
+        out["mood_version"] = MOOD_VERSION
+        out["audio_mood"] = m.get("dominant")
+        out["audio_feeling"] = m.get("dominant_feeling")
+        out["mood_arc"] = m.get("arc")
+        out["feeling_arc"] = m.get("feeling_arc")
+        out["mood_swing_count"] = m.get("swing_count")
+        out["mood_swings_per_minute"] = m.get("swings_per_minute")
+        out["mood_borderline_share"] = m.get("borderline_share")
+        shares = m.get("shares") or {}
+        for name in ("happy", "angry", "tender", "sad"):
+            out[f"mood_share_{name}"] = float(shares.get(name, 0.0))
+    h = chord_harmony if isinstance(chord_harmony, dict) else None
+    if h and chords_version == CHORDS_VERSION:
+        out["chords_version"] = CHORDS_VERSION
+        out["harmony_style"] = h.get("style")
+        if h.get("key_minor") is not None:
+            out["key_mode"] = "minor" if h.get("key_minor") else "major"
+        out["key_tonic"] = h.get("key_tonic")
+        out["blues_score"] = h.get("blues_score")
+        out["dominant_share"] = h.get("dominant_share")
+        out["cadences_per_minute"] = h.get("cadences_per_minute")
+        out["fifth_chains_per_minute"] = h.get("fifth_chains_per_minute")
+        out["ii_v_i"] = (h.get("ii_v_i") or 0) + (h.get("minor_ii_v_i") or 0)
+        for k in ("tritone_subs", "secondary_dominants", "backdoor", "andalusian"):
+            out[k] = h.get(k)
+    return {k: v for k, v in out.items() if v is not None}
+
+
+def update_audio_fields(track_id: int, *, conn: Any = None, os_client: Any = None) -> bool:
+    """Refresh just the Mood v2, Chords v2, CLAP genre and release-year fields of one indexed track.
+
+    The mood timeline is made last in the post-processing chain, after the
+    search document was written, so it would otherwise only reach OpenSearch on
+    the next full rebuild. A partial update touches nothing else (no re-embedding).
+    Best-effort: returns False when there is nothing to write or the cluster is
+    unreachable.
+    """
+    from .logger import log
+
+    own_conn = conn is None
+    c = conn or localcache.connect()
+    try:
+        if os_client is None:
+            from .osclient import client as get_os_client
+            os_client = get_os_client()
+        if os_client is None:
+            return False
+        has_year = localcache.table_exists(c, "track_year")
+        row = c.execute(
+            "SELECT tm.mood_version, tm.summary AS mood_summary,"
+            " tc.chords_version, tc.harmony AS chord_harmony,"
+            " tg.genre, tg.score AS genre_score, tg.runner_up, tg.runner_up_score,"
+            + (" ty.year AS release_year" if has_year else " NULL AS release_year") +
+            " FROM tracks t"
+            + (" LEFT JOIN track_year ty ON ty.track_id = t.track_id" if has_year else "") +
+            " LEFT JOIN track_moods tm ON tm.track_id = t.track_id"
+            " LEFT JOIN track_chords tc ON tc.track_id = t.track_id"
+            " LEFT JOIN track_genre tg ON tg.track_id = t.track_id"
+            " WHERE t.track_id = %s", (track_id,)).fetchone()
+        if not row:
+            return False
+        fields = audio_analysis_fields(row["mood_version"], row["mood_summary"],
+                                       row["chords_version"], row["chord_harmony"])
+        fields.update(genre_fields(row["genre"], row["genre_score"],
+                                   row["runner_up"], row["runner_up_score"]))
+        if row["release_year"]:
+            fields["year"] = int(row["release_year"])
+        if not fields:
+            return False
+        os_client.update(index=settings.index_name, id=track_doc_id(track_id),
+                         body={"doc": fields})
+        return True
+    except Exception:
+        log.debug("vector index: audio field update failed for track %s", track_id,
+                  exc_info=True)
+        return False
+    finally:
+        if own_conn:
+            c.close()
 
 
 def build_track_doc(
@@ -139,6 +330,18 @@ def build_track_doc(
         "audio_genre_runner_up": audio_ru or "",
         "indexed_at": datetime.now(timezone.utc).isoformat(),
     }
+    doc.update(genre_fields(
+        audio_g, row["audio_genre_score"] if "audio_genre_score" in keys else None,
+        audio_ru, row["audio_genre_runner_up_score"] if "audio_genre_runner_up_score" in keys else None,
+    ))
+    if "release_year" in keys and row["release_year"]:
+        doc["year"] = int(row["release_year"])
+    doc.update(audio_analysis_fields(
+        row["mood_version"] if "mood_version" in keys else None,
+        row["mood_summary"] if "mood_summary" in keys else None,
+        row["chords_version"] if "chords_version" in keys else None,
+        row["chord_harmony"] if "chord_harmony" in keys else None,
+    ))
     lyrics_text = plain or ("\n".join(t for _, t in lines) if lines else "")
     if lyrics_text:
         from . import smartlist, visuals
@@ -475,9 +678,10 @@ def _bulk_write(
     return errors
 
 
-def rebuild_from_sqlite(
+def rebuild_from_db(
     *,
     db_path: Optional[str] = None,
+    track_ids: Optional[list[int]] = None,
     limit: Optional[int] = None,
     embed: bool = True,
     include_lines: bool = False,
@@ -486,7 +690,7 @@ def rebuild_from_sqlite(
     os_client: Any = None,
     chunk_size: int = 500,
 ) -> VectorIndexStats:
-    """Index SQLite tracks into OpenSearch; safe to re-run.
+    """Index PostgreSQL tracks into OpenSearch; safe to re-run.
 
     Writes go out in batches of ``chunk_size`` documents through the OpenSearch
     ``_bulk`` API rather than one request per document.
@@ -514,7 +718,7 @@ def rebuild_from_sqlite(
             "vector_index rebuild progress: %d/%d tracks (%.1f%%), %d lines, %d errors",
             st.seen, total, pct, st.line_docs, st.errors,
         )
-        if not isolated:
+        if not isolated and not track_ids:
             import os
             _write_progress({
                 "status": "running",
@@ -537,7 +741,17 @@ def rebuild_from_sqlite(
         stats = VectorIndexStats()
         try:
             artist_genres_map = localcache.get_all_artist_genres_map(conn)
-            rows = list(iter_track_rows(conn))
+            
+            if track_ids:
+                # Same joins as a full rebuild (source, lyrics, genre, mood, chords):
+                # a bare SELECT * FROM tracks lacks them and yields unusable docs.
+                rows = []
+                for batch_idx in range(0, len(track_ids), 900):
+                    rows.extend(dict(r) for r in iter_track_rows(
+                        conn, track_ids=list(track_ids[batch_idx:batch_idx + 900])))
+            else:
+                rows = list(iter_track_rows(conn))
+                
             note_rows = list(localcache.iter_note_rows(conn)) if include_notes else []
         finally:
             conn.close()
@@ -781,7 +995,7 @@ def vector_index_main(argv: Optional[list[str]] = None) -> int:
         except Exception:
             pass
 
-    stats = rebuild_from_sqlite(
+    stats = rebuild_from_db(
         db_path=args.db,
         limit=args.limit,
         embed=not args.no_embed,

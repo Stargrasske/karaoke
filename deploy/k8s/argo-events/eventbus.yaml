@@ -1,0 +1,14 @@
+# Argo Events EventBus (native NATS, 3 replicas) — the message bus the AMQP
+# eventsource and celery-postprocess sensor bind to. Captured from the live
+# cluster so a fresh (green) cluster recreates it; the controller provisions
+# the eventbus-default-stan StatefulSet from this CR.
+apiVersion: argoproj.io/v1alpha1
+kind: EventBus
+metadata:
+  name: default
+  namespace: argo-events
+spec:
+  nats:
+    native:
+      auth: token
+      replicas: 3

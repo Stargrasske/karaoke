@@ -63,6 +63,43 @@ def test_put_is_upsert(tmp_path, c):
     assert got.has_synced
 
 
+def test_get_lyrics_by_track_id_audio_not_clobbered_by_newer_derived_video_row(tmp_path, c):
+    """Regression: get_lyrics_by_track_id(media_type='audio')'s fallback
+    clause used to be `media_type = 'audio' OR source NOT IN (known video
+    sources)` -- so a newer row explicitly tagged media_type='video' but
+    with a source string outside that fixed list (e.g. caption_sync.py's
+    "derived_from_audio", used for a video LRC built by shifting the real
+    audio lyrics by the sync offset) matched the second clause and won via
+    ORDER BY lyric_id DESC, silently replacing the real audio lyrics with
+    the offset-shifted video copy. Found live: PJ Harvey "Man-Size" and
+    Queen "Don't Stop Me Now" both played out of sync in audio mode because
+    of this after an AV-sync preprocessing run."""
+    cur = c.cursor()
+    cur.execute("INSERT INTO tracks (artist, title) VALUES (%s, %s) RETURNING track_id", ("X", "Y"))
+    track_id = cur.fetchone()["track_id"]
+    localcache.put_cached_lyrics(
+        "X", "Y",
+        Lyrics(plain="real", synced_raw="[00:10.00] real audio line", source="lrclib"),
+        media_type="audio", conn=c,
+    )
+    # Inserted after, with a higher lyric_id, and a source string that is
+    # NOT one of the video-caption source names -- exactly the condition
+    # that used to confuse the audio-lookup fallback.
+    localcache.put_cached_lyrics(
+        "X", "Y",
+        Lyrics(plain="real", synced_raw="[00:13.72] real audio line", source="derived_from_audio"),
+        media_type="video", conn=c,
+    )
+
+    audio = localcache.get_lyrics_by_track_id(track_id, c, media_type="audio")
+    video = localcache.get_lyrics_by_track_id(track_id, c, media_type="video")
+
+    assert audio.source == "lrclib"
+    assert audio.synced_raw == "[00:10.00] real audio line"
+    assert video.source == "derived_from_audio"
+    assert video.synced_raw == "[00:13.72] real audio line"
+
+
 def test_summarize_counts_plays_and_discoveries(tmp_path, c):
     localcache.log_event("radio", "discover", artist="A", title="S1", conn=c)
     localcache.log_event("radio", "play", artist="A", title="S1",
@@ -231,3 +268,45 @@ def test_normalize_gap_metadata_drops_redundant_artist_prefix():
     )
     # A title that merely starts with a similar word is left alone.
     assert n("Ween", "Weenie Roast") == ("Ween", "Weenie Roast")
+
+
+def test_find_track_id_relaxed_youtube_decorations_and_artist_prefix(c):
+    localcache.add_track_and_lyrics("Madness", "Going to the Top", Lyrics(plain="lyrics", source="manual"), conn=c)
+    tid = localcache.find_track_id("Madness", "Going to the Top", c)
+    assert tid is not None
+
+    # Should match YouTube decorated title with redundant artist and (Official Audio)
+    relaxed_id = localcache.find_track_id_relaxed("Madness", "Madness - Going To The Top (Official Audio)", c)
+    assert relaxed_id == tid
+
+    # Should match even if artist is empty when title starts with artist prefix
+    relaxed_id2 = localcache.find_track_id_relaxed("", "Madness - Going To The Top (Official Audio)", c)
+    assert relaxed_id2 == tid
+
+
+def test_find_track_id_relaxed_artist_trailing_words(c):
+    # The player reports "Carlos Santana"; the library stores the band.
+    localcache.add_track_and_lyrics(
+        "Santana", "Dance Sister Dance (Baila Mi Hermana) [Live]",
+        Lyrics(plain="lyrics", source="manual"), conn=c)
+    tid = localcache.find_track_id("Santana", "Dance Sister Dance (Baila Mi Hermana) [Live]", c)
+    assert tid is not None
+
+    assert localcache.find_track_id_relaxed(
+        "Carlos Santana", "Dance Sister Dance (Baila Mi Hermana)", c) == tid
+
+
+def test_find_track_id_relaxed_artist_whole_words_only(c):
+    localcache.add_track_and_lyrics("Hair", "Aquarius", Lyrics(plain="lyrics", source="manual"), conn=c)
+    assert localcache.find_track_id_relaxed("Air", "Aquarius", c) is None
+
+
+def test_artist_surname_match():
+    m = localcache._artist_surname_match
+    assert m("Carlos Santana", "Santana")
+    assert m("Santana", "Carlos Santana")
+    assert m("Amy Winehouse", "Tony Bennett & Amy Winehouse")
+    assert not m("Air", "Hair")
+    assert not m("Santana", "Santana")          # equal: the exact rules own that
+    assert not m("Carlos Santana", "Santana Brothers")
+    assert not m("", "Santana")

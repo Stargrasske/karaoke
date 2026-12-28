@@ -54,13 +54,14 @@ RabbitMQ credentials are supplied as a secret in `argo-events`. Do not commit
 real credentials to the repo.
 
 ```bash
-kubectl --context kind-karaoke -n argo-events create secret generic rabbitmq-secret \
+# the values live in the local OpenBao (kv-work/karaoke/rabbitmq); never type them into history or the repo
+set -a; . "$XDG_RUNTIME_DIR/karaoke/secrets.env"; set +a      # rendered by bao-karaoke-env.service
+kubectl --context "$(sed -n 's/^context=//p' ~/.config/karaoke/active-cluster)" -n argo-events create secret generic rabbitmq-secret \
   --from-literal=username="$RABBITMQ_USER" \
-  --from-literal=password="$RABBITMQ_PASS"
+  --from-literal=password="$RABBITMQ_PASS" --dry-run=client -o yaml | kubectl apply -f -
 ```
 
-For the current local dev deployment, RabbitMQ still uses the default guest
-credentials unless overridden.
+**Preferred: do not create it by hand.** `rabbitmq-secret` is owned by an `ExternalSecret` (External Secrets Operator, store `vault-backend`, see [Secrets](platform-services.md#secrets-openbao)) that reads `kv-work/karaoke/rabbitmq`; the manual command above is only the fallback when ESO is not installed. The broker no longer has a `guest` user. After changing the secret, restart the `amqp-celery-eventsource` pod.
 
 ## Apply the karaoke event hooks
 
@@ -71,10 +72,18 @@ kubectl --context kind-karaoke apply -k deploy/k8s/argo-events
 This creates:
 
 - `EventSource/amqp-celery-eventsource` — subscribes to RabbitMQ exchange
-  `celeryev` with routing key `task.succeeded`, using a separate durable queue
+  `celeryev` with routing key `task.#` (so it also sees Celery's own events), using a separate durable queue
   `karaoke-celery-events`.
-- `Sensor/celery-postprocess-sensor` — filters to karaoke Celery task names and
-  HTTP-PUTs each event into the OpenSearch `karaoke-events` index.
+- `Sensor/celery-postprocess-sensor` — keeps only events whose `body.name` matches `karaoke.tasks.*` **and**
+  `body.state` is `SUCCESS`, and POSTs each into the OpenSearch `karaoke-events` index (logging in as the `sensor` role).
+
+**The event contract.** The worker publishes one flat JSON event per successful task
+(`karaoke.celery_app.announce_success`, routing key `task.succeeded`):
+`{"name": "karaoke.tasks.embed_clap", "uuid": "<task id>", "state": "SUCCESS", "timestamp": 1797079100.5, "type": "task-succeeded"}`.
+Celery's *own* task events cannot feed the sensor: `task-received/-started/-succeeded` arrive batched as a JSON array on
+`task.multi`, only `task-received` carries the task name, and `task.sent` has no state or timestamp. They are dropped by the
+sensor's filters (a `data filter error` line per event in the sensor log is expected noise, not a fault).
+`tests/test_celery_success_event.py` checks that every `body.X` the sensor reads exists in this event.
 - `ServiceAccount`, `Role`, and `RoleBinding` (kept for future Job-based
   triggers).
 

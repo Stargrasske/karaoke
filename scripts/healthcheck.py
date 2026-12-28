@@ -17,7 +17,10 @@ Checks:
   - Relay backlog    outbox draining, no dead letters (optional)
 
 Env overrides: KARAOKE_API_PORT (8000), KARAOKE_CTRL_PORT (8765),
-RABBITMQ_HOST (localhost), KUBE_CONTEXT (kind-karaoke), K8S_NAMESPACE (karaoke),
+RABBITMQ_HOST (mq.active.karaoke.internal), RABBITMQ_PORT (30567),
+RABBITMQ_MGMT_URL (http://mq.active.karaoke.internal:30156),
+OPENSEARCH_URL (http://os.active.karaoke.internal:30920),
+KUBE_CONTEXT (from ~/.config/karaoke/active-cluster), K8S_NAMESPACE (karaoke),
 KARAOKE_HEALTH_RELAY_MAX_AGE (600).
 """
 from __future__ import annotations
@@ -31,9 +34,11 @@ import urllib.request
 
 API_PORT = os.environ.get("KARAOKE_API_PORT", "8000")
 CTRL_PORT = os.environ.get("KARAOKE_CTRL_PORT", "8765")
-MQ_HOST = os.environ.get("RABBITMQ_HOST", "localhost")
+MQ_HOST = os.environ.get("RABBITMQ_HOST", "mq.active.karaoke.internal")
+MQ_PORT = int(os.environ.get("RABBITMQ_PORT", "30567"))
+MQ_MGMT_URL = os.environ.get("RABBITMQ_MGMT_URL", "http://mq.active.karaoke.internal:30156")
 KUBE_CONTEXT = os.environ.get("KUBE_CONTEXT", "kind-karaoke")
-OPENSEARCH_URL = os.environ.get("OPENSEARCH_URL", "http://localhost:9200")
+OPENSEARCH_URL = os.environ.get("OPENSEARCH_URL", "http://os.active.karaoke.internal:30920")
 MCP_PORT = int(os.environ.get("KARAOKE_MCP_PORT", "8888"))
 WEBTUI_PORT = int(os.environ.get("KARAOKE_WEBTUI_PORT", "8001"))
 OLLAMA_PORT = int(os.environ.get("KARAOKE_OLLAMA_PORT", "11434"))
@@ -75,13 +80,12 @@ def check_control_api() -> tuple[str, str]:
 
 
 def check_mq_amqp() -> tuple[str, str]:
-    return (OK, f"{MQ_HOST}:5672") if _tcp_ok(MQ_HOST, 5672) else (
-        FAIL, f"{MQ_HOST}:5672 unreachable (start karaoke-mq-forward)")
+    return (OK, f"{MQ_HOST}:{MQ_PORT}") if _tcp_ok(MQ_HOST, MQ_PORT) else (
+        FAIL, f"{MQ_HOST}:{MQ_PORT} unreachable (check the active cluster)")
 
 
 def check_mq_mgmt() -> tuple[str, str]:
-    url = "http://127.0.0.1:15672"
-    return (OK, url) if _tcp_ok("127.0.0.1", 15672) else (WARN, f"{url} down")
+    return (OK, MQ_MGMT_URL) if _http_ok(MQ_MGMT_URL) else (WARN, f"{MQ_MGMT_URL} down")
 
 
 def check_kind_pods() -> tuple[str, str]:
@@ -167,9 +171,21 @@ def check_opensearch() -> tuple[str, str]:
     """Vector search. Reached through a kind extraPortMapping, not a
     port-forward, so it comes back with the cluster container rather than
     needing a host service."""
+    import urllib.error
+
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "src"))
+    from karaoke.osclient import auth_header
+
     url = OPENSEARCH_URL
-    return (OK, url) if _http_ok(url) else (
-        FAIL, f"{url} unreachable (is the kind cluster up?)")
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=auth_header()), timeout=4.0) as resp:
+            return (OK, url) if 200 <= resp.status < 400 else (FAIL, f"{url} answered HTTP {resp.status}")
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):      # up, but our login is missing/wrong: say so instead of "unreachable"
+            return FAIL, f"{url} is up but rejected the login (HTTP {e.code}; is bao-karaoke-env rendered?)"
+        return FAIL, f"{url} answered HTTP {e.code}"
+    except Exception:  # noqa: BLE001
+        return FAIL, f"{url} unreachable (is the kind cluster up?)"
 
 
 def check_mcp() -> tuple[str, str]:

@@ -1,0 +1,35 @@
+[Unit]
+Description=Karaoke Celery CLAP worker (timbre embeddings and mood, 4 processes)
+Documentation=file:///home/tina/karaoke/docs/howto-post-processing.md
+After=network-online.target
+Wants=network-online.target
+PartOf=karaoke.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/tina/karaoke
+Environment=PYTHONPATH=/home/tina/karaoke/src
+Environment=KARAOKE_ORCHESTRATOR=celery
+Environment=RABBITMQ_HOST=mq.active.karaoke.internal
+Environment=RABBITMQ_PORT=30567
+# Four processes, each holding its own copy of the model (~0.7 GB resident), with
+# two torch threads apiece. One process with four threads used ~40% of a core:
+# the work is dominated by audio decode and per-window scoring, which scale
+# better across processes than across threads. The slice's CPUQuota still caps
+# the whole background budget.
+Environment=OMP_NUM_THREADS=2
+Environment=OPENBLAS_NUM_THREADS=1
+Environment=MKL_NUM_THREADS=2
+Environment=NUMEXPR_NUM_THREADS=1
+# Its own queue (karaoke-clap): the analysis workers never load CLAP.
+ExecStart=/home/tina/karaoke/.venv/bin/celery -A karaoke.celery_app:app worker -Q karaoke-clap --loglevel=INFO --concurrency=4 --hostname=clap@%%h --events
+Restart=always
+RestartSec=5
+SyslogIdentifier=karaoke-celery-clap
+
+# Background work must never starve playback.
+Nice=15
+Slice=karaoke-postprocess.slice
+
+[Install]
+WantedBy=karaoke.target

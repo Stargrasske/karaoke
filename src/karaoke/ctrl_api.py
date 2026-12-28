@@ -10,6 +10,7 @@ be exposed to the network.
 """
 from __future__ import annotations
 
+import asyncio
 import html
 import json
 import os
@@ -21,8 +22,8 @@ from contextlib import asynccontextmanager
 from typing import Any, Optional, List, Dict
 from urllib.parse import quote_plus
 
-from fastapi import BackgroundTasks, FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi import BackgroundTasks, FastAPI, HTTPException, Query, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, StreamingResponse
 from pydantic import BaseModel
 
@@ -30,7 +31,18 @@ from . import jobs
 from .logger import log
 from .player_open import open_song_url
 
+from karaoke import mood_still  # noqa: E402  (needed by the route helpers)
+from . import localcache  # noqa: E402
+from . import mood_timeline  # noqa: E402
+from . import chord_timeline  # noqa: E402
+from .player import timeline_from_lyrics  # noqa: E402
+
 CTRL_API_VERSION = "0.5.0"
+
+# Current-song resolution is done against the MCP ``get_now_playing`` endpoint
+# (host control API may be offline). The route below falls back to query
+# parameters when the endpoint cannot be reached, so the image still renders.
+_NOW_PLAYING_URL = os.environ.get("KARAKO_MCP_HOST", "http://127.0.0.1:8888") + "/api/now_playing"
 
 
 @asynccontextmanager
@@ -40,6 +52,12 @@ async def lifespan(app: FastAPI):
         recorder.reconcile_stale()
     except Exception:
         log.debug("reconciling stale recordings on ctrl_api startup failed", exc_info=True)
+    try:
+        from . import moodframe
+
+        moodframe.start_warming_thumbnails()
+    except Exception:
+        log.debug("mood art warm-up did not start", exc_info=True)
     yield
 
 
@@ -146,6 +164,19 @@ class SeekRequest(BaseModel):
     player: Optional[str] = None
 
 
+class AvTogglePayload(BaseModel):
+    """Set Audio (Song) vs Video mode on YouTube Music over CDP; omit to blind-toggle."""
+
+    mode: Optional[str] = None  # "audio" | "video" | None (toggle)
+
+
+class QueueItemRequest(BaseModel):
+    """Enqueue a video ID into the web player queue over CDP."""
+
+    video_id: str
+    position: Optional[str] = "next"  # "next" (play next) or "end" (append)
+
+
 class FolderScanRequest(BaseModel):
     """Scan a local music folder and ingest it into the library."""
 
@@ -178,8 +209,12 @@ class WindowRequest(BaseModel):
 
 @app.get("/health")
 @app.get("/api/health")
-def health() -> dict[str, Any]:
-    """Liveness probe reporting whether a desktop session is present."""
+async def health() -> dict[str, Any]:
+    """Liveness probe reporting whether a desktop session is present.
+
+    Async on purpose: it does no blocking work, and as a plain ``def`` it queued behind the
+    blocking image endpoints in FastAPI's shared thread pool, so the dashboard saw it as down.
+    """
     has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
     return {
         "status": "ok",
@@ -576,6 +611,70 @@ def record_track_audio(recording_id: int, index: int):
                         filename=path.name)
 
 
+@app.get("/api/line-looper/media/{track_id}")
+def line_looper_media(track_id: int, media_type: str = Query("audio")):
+    """Serve the locally cached audio/video file for a track (Backstage's Line Looper).
+
+    Not proxied through the dashboard: the browser's <audio>/<video> element
+    loads this directly cross-port (same-origin rules don't apply to media
+    elements), so Range requests -- needed for seeking/looping -- go
+    straight to Starlette's FileResponse instead of through an extra hop.
+
+    404s with a clear message rather than attempting a download: this tool
+    corrects an existing estimate, it does not fetch new audio.
+    """
+    from fastapi.responses import FileResponse
+    from . import localcache
+    from .postprocess_worker import _get_cached_audio_path
+
+    with localcache.connect() as conn:
+        cur = conn.cursor()
+        # Audio mode prefers the youtube_music (audio-oriented) source;
+        # video mode prefers the plain youtube (official video-style)
+        # source -- the same kind-preference _best_source_url_for_track
+        # already uses, just inverted for video, since these are exactly
+        # the two source kinds AV-sync treats as separate audio/video
+        # counterparts.
+        if media_type == "video":
+            order_sql = """
+                CASE
+                    WHEN s.kind = 'youtube' THEN 0
+                    WHEN s.kind = 'youtube_video' THEN 0
+                    WHEN s.kind = 'youtube_music' THEN 1
+                    ELSE 2
+                END, s.source_id
+            """
+        else:
+            order_sql = """
+                CASE
+                    WHEN s.kind = 'youtube_music' THEN 0
+                    WHEN s.kind = 'youtube' THEN 1
+                    ELSE 2
+                END, s.source_id
+            """
+        cur.execute(
+            f"""
+            SELECT s.url FROM sources s
+            WHERE s.track_id = %s AND (s.kind IN ('youtube', 'youtube_video', 'youtube_music')
+                                        OR s.url LIKE '%%youtube.com/watch%%')
+            ORDER BY {order_sql}
+            LIMIT 1
+            """,
+            (track_id,),
+        )
+        row = cur.fetchone()
+    if not row or not row["url"]:
+        raise HTTPException(status_code=404, detail="No known source URL for this track")
+
+    path = _get_cached_audio_path(row["url"])
+    if path is None:
+        raise HTTPException(
+            status_code=404,
+            detail="Not cached locally yet -- process this track first, then retry",
+        )
+    return FileResponse(path, filename=path.name)
+
+
 @app.get("/recordings/{recording_id}/tracks/{index}")
 def record_track_page(recording_id: int, index: int):
     """A page that plays one recorded track, and names it to the desktop.
@@ -812,6 +911,55 @@ def player_seek(req: SeekRequest) -> dict[str, Any]:
             "player": req.player or ""}
 
 
+@app.get("/api/players/av")
+def get_av_mode() -> dict[str, Any]:
+    """Read the active Audio (Song) vs Video mode on YouTube Music over CDP."""
+    from . import player_open
+
+    mode = player_open.cdp_get_av()
+    if mode not in ("audio", "video"):
+        return {"mode": None, "has_counterpart": False, "detail": mode}
+    return {"mode": mode, "has_counterpart": True}
+
+
+@app.post("/api/players/av")
+def set_av_mode(req: AvTogglePayload) -> dict[str, Any]:
+    """Set (or blind-toggle) Audio (Song) vs Video mode on YouTube Music over CDP."""
+    from . import player_open
+
+    if req.mode not in (None, "audio", "video"):
+        raise HTTPException(status_code=422, detail="mode must be 'audio', 'video', or omitted")
+    result = player_open.cdp_toggle_av(req.mode)
+    if result == "no_av_toggle":
+        raise HTTPException(status_code=409,
+                            detail="This track has no audio/video counterpart to toggle")
+    if result == "unsupported":
+        raise HTTPException(status_code=503, detail="Could not reach the kiosk player over CDP")
+    return {"status": "ok", "mode": result}
+
+
+@app.get("/api/players/queue")
+def get_browser_player_queue() -> dict[str, Any]:
+    """Inspect YouTube Music's active in-browser player queue over CDP."""
+    from . import player_open
+    return player_open.cdp_get_queue_state()
+
+
+@app.post("/api/players/queue")
+def enqueue_browser_player_video(req: QueueItemRequest) -> dict[str, Any]:
+    """Enqueue a video ID into YouTube Music's active web player queue via CDP."""
+    from . import player_open
+
+    if req.position == "next":
+        ok = player_open.cdp_queue_next_video(req.video_id)
+    else:
+        ok = player_open.cdp_queue_add_video(req.video_id)
+
+    if not ok:
+        raise HTTPException(status_code=503, detail="Failed to enqueue video ID via CDP")
+    return {"status": "ok", "video_id": req.video_id, "position": req.position or "next"}
+
+
 # -- library ingestion (folder scan, audio cut) ---------------------------
 #
 # Folder scanning needs ffmpeg + songrec + the analysis stack, and audio cut
@@ -969,16 +1117,633 @@ def get_error_logs(lines: int = Query(50, ge=1, le=500)) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail=f"Failed to read logs: {exc}")
 
 
+@app.get("/api/admin/clients")
+def get_admin_clients() -> dict[str, Any]:
+    """Connected clients: Web TUI (textual-serve) tabs and active playback sessions.
+
+    Mirrors admin_tui.py's own _webui_clients/_playback_clients: the web TUI has
+    no HTTP status endpoint of its own, so established connections to its port
+    are counted via `ss` (best-effort, never fatal when `ss` is missing or the
+    server is down). Playback sessions reuse the same /api/play/sessions data
+    the TUI itself calls through ApiClient.list_play_sessions().
+    """
+    import subprocess as _subprocess
+
+    webui_port = int(os.environ.get("KARAOKE_WEBTUI_PORT", "8001"))
+    web: list[dict[str, Any]] = []
+    try:
+        out = _subprocess.run(
+            ["ss", "-Htn", "state", "established", f"( sport = :{webui_port} )"],
+            capture_output=True, text=True, timeout=2,
+        ).stdout
+        for i, line in enumerate((out or "").splitlines(), start=1):
+            parts = line.split()
+            peer = parts[-1] if parts else "?"
+            web.append({"kind": "web-ui", "client": f"tab {i}", "detail": peer, "status": "connected"})
+    except Exception:
+        pass
+
+    play: list[dict[str, Any]] = []
+    try:
+        for s in list_play_sessions().get("sessions", []):
+            title = s.get("title") or s.get("url") or s.get("session_id", "?")
+            play.append({
+                "kind": "playback",
+                "client": str(s.get("session_id", "?"))[:16],
+                "detail": str(title)[:40],
+                "status": s.get("status", ""),
+            })
+    except Exception:
+        pass
+
+    return {"status": "ok", "webui_port": webui_port, "clients": web + play,
+            "webui_count": len(web), "playback_count": len(play)}
+
+
 # -- stage / tv prompter view --------------------------------------------
 
 
 @app.get("/stage", response_class=HTMLResponse)
+@app.get("/mood", response_class=HTMLResponse)
+def stage_mood():
+    from karaoke.stage_view import render_mood_html
+    return render_mood_html()
+
+
+@app.get("/api/audio/frame")
+async def ctrl_audio_frame() -> dict:
+    """Latest desktop-monitor FFT + oscilloscope frame."""
+    from . import audio_analyser
+    return audio_analyser.get_analyser().snapshot(auto_start=True)
+
+
+@app.websocket("/ws/audio-analyser")
+async def ctrl_ws_audio_analyser(websocket: WebSocket) -> None:
+    """Stream live desktop-monitor audio analysis frames at ~30 fps."""
+    from . import audio_analyser
+    await websocket.accept()
+    analyser = audio_analyser.get_analyser()
+    analyser.ensure_running()
+    try:
+        while True:
+            await websocket.send_json(analyser.snapshot(auto_start=True))
+            await asyncio.sleep(1.0 / 30.0)
+    except (WebSocketDisconnect, Exception):
+        return
+
 @app.get("/tv", response_class=HTMLResponse)
 def stage_page() -> HTMLResponse:
     """Dedicated full-screen stage view for TV/prompter displays."""
     from . import stage_view
-
     return HTMLResponse(stage_view.render_stage_html())
+
+@app.get("/coverart", response_class=HTMLResponse)
+def coverart_page() -> HTMLResponse:
+    from . import stage_view
+    return HTMLResponse(stage_view.render_coverart_html())
+
+@app.get("/dancers", response_class=HTMLResponse)
+def dancers_page() -> HTMLResponse:
+    from . import stage_view
+    return HTMLResponse(stage_view.render_dancers_html())
+
+
+class CaptionsConfigRequest(BaseModel):
+    model: Optional[str] = None
+    language: Optional[str] = None
+    api_key: Optional[str] = None
+
+
+@app.get("/captions", response_class=HTMLResponse)
+def captions_page() -> HTMLResponse:
+    """Live Dutch auto-captions display page."""
+    from . import live_caption
+    return HTMLResponse(live_caption.render_captions_html())
+
+
+@app.get("/api/captions/stream")
+async def captions_stream():
+    """Real-time SSE stream of live transcribed auto-captions."""
+    from . import live_caption
+    from fastapi.responses import StreamingResponse
+    return StreamingResponse(
+        live_caption.caption_event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
+
+
+@app.get("/api/captions/config")
+def get_captions_config():
+    """Get current caption model, language, and API key configuration."""
+    from . import live_caption
+    return live_caption.get_caption_config()
+
+
+@app.post("/api/captions/config")
+def update_captions_config(cfg: CaptionsConfigRequest):
+    """Update current caption model, language, or API key configuration."""
+    from . import live_caption
+    return live_caption.set_caption_config(model=cfg.model, language=cfg.language, api_key=cfg.api_key)
+
+
+
+@app.get("/api/art")
+def get_art(url: str):
+    from fastapi.responses import FileResponse, Response
+    from urllib.parse import urlparse, unquote
+    import os, hashlib, requests
+    from . import coverart
+    
+    if not url:
+        return {"error": "no url"}
+        
+    if url.startswith("file://") or (os.path.isabs(url) and os.path.exists(url)):
+        path = unquote(urlparse(url).path) if url.startswith("file://") else url
+        if os.path.exists(path):
+            return FileResponse(path)
+        return {"error": "not found"}
+
+    if url.startswith("http://") or url.startswith("https://"):
+        cache_dir = coverart.art_cache_dir()
+        h = hashlib.sha256(url.encode()).hexdigest()[:16]
+        cached_file = cache_dir / f"spotify_{h}.jpg"
+        if cached_file.is_file():
+            try:
+                data = cached_file.read_bytes()
+                return Response(data, headers={"Cache-Control": "public, max-age=86400"},
+                                media_type="image/jpeg" if data.startswith(b"\xff\xd8") else "image/png")
+            except OSError:
+                pass
+        try:
+            r = requests.get(url, timeout=3.5)
+            if r.status_code == 200 and r.content:
+                cached_file.write_bytes(r.content)
+                return Response(r.content, headers={"Cache-Control": "public, max-age=86400"},
+                                media_type="image/jpeg" if r.content.startswith(b"\xff\xd8") else "image/png")
+        except Exception:
+            pass
+    
+    return {"error": "not found"}
+
+
+@app.get("/api/dance-library")
+def get_dance_library():
+    import os
+    from fastapi.responses import FileResponse
+    path = os.path.join(os.path.dirname(__file__), "dance-library.json")
+    if os.path.exists(path):
+        return FileResponse(path, media_type="application/json")
+    return {"error": "not found"}
+
+
+@app.get("/api/mood-pixels")
+def get_mood_pixels(mood: str = "neutral", energy: float = 0.5, bpm: float = 120.0):
+    from karaoke import moodart
+    class DummyAnalysis:
+        def __init__(self, energy, bpm):
+            self.energy = energy
+            self.bpm = bpm
+            self.brightness = energy
+            self.resolved_key = None
+            self.detected_key = None
+    
+    analysis = DummyAnalysis(energy, bpm)
+    pixels = moodart.generate(analysis, mood, 32, 32)
+    return {"pixels": pixels}
+
+
+FEELING_FALLBACKS: dict[str, str] = {
+    "frustrated": "angry",
+    "intense": "angry",
+    "dramatic": "angry",
+    "tense": "angry",
+    "defiant": "angry",
+    "aggressive": "angry",
+    "cheerful": "happy",
+    "energetic": "happy",
+    "festive": "happy",
+    "uplifting": "happy",
+    "romantic": "tender",
+    "dreamy": "tender",
+    "calm": "tender",
+    "hopeful": "tender",
+    "melancholic": "sad",
+    "blue": "sad",
+    "bluesy": "blue",
+    "wistful": "sad",
+    "longing": "tender",
+    "ironic": "cynical",
+    "bittersweet": "sad",
+}
+
+
+@app.get("/api/mood-art")
+def get_mood_art(mood: str = "neutral", energy: float = 0.5, bpm: float = 120.0):
+    import io, random, os
+    from fastapi.responses import StreamingResponse, FileResponse, Response
+    from PIL import Image
+    from karaoke import moodframe
+    
+    # 50% chance to use our custom AI generated pixel art library
+    use_custom = random.choice([True, False])
+    if use_custom:
+        base_dir = os.path.join(os.path.dirname(__file__), "static", "images", "moods")
+        mood_clean = (mood or "neutral").lower().strip()
+        mood_dir = os.path.join(base_dir, mood_clean)
+        if not os.path.isdir(mood_dir):
+            fallback_mood = FEELING_FALLBACKS.get(mood_clean)
+            if fallback_mood:
+                mood_dir = os.path.join(base_dir, fallback_mood)
+        if os.path.isdir(mood_dir):
+            files = [f for f in os.listdir(mood_dir) if f.endswith(".png")]
+            if files:
+                chosen = random.choice(files)
+                return FileResponse(os.path.join(mood_dir, chosen))
+                
+    class DummyAnalysis:
+        def __init__(self, energy, bpm):
+            self.energy = energy
+            self.bpm = bpm
+            self.brightness = energy
+            self.resolved_key = None
+            self.detected_key = None
+
+    analysis = DummyAnalysis(energy, bpm)
+    
+    # Get pixels from the Python TUI logic (random cover or generated gradient)
+    pixels, source = moodframe.image_for(mood, analysis, cols=64, rows=64)
+    
+    # Fallback if no pixels returned
+    if not pixels:
+        img = Image.new("RGB", (64, 64), color="black")
+    else:
+        rows = len(pixels)
+        cols = len(pixels[0])
+        img = Image.new("RGB", (cols, rows))
+        put_data = []
+        for r in range(rows):
+            for c in range(cols):
+                put_data.append(pixels[r][c])
+        img.putdata(put_data)
+        
+    img_io = io.BytesIO()
+    img.save(img_io, "PNG")
+    return Response(content=img_io.getvalue(), media_type="image/png")
+
+
+@app.get("/api/mood-feeling-image")
+def get_mood_feeling_image(mood: str = "neutral"):
+    """Return the generated pixel-art feeling image for the given mood."""
+    import os, random
+    from fastapi.responses import FileResponse
+    base_dir = os.path.join(os.path.dirname(__file__), "static", "images", "moods")
+    mood_clean = (mood or "neutral").lower().strip()
+    mood_dir = os.path.join(base_dir, mood_clean)
+    if os.path.isdir(mood_dir):
+        files = [f for f in os.listdir(mood_dir) if f.endswith(".png")]
+        if files:
+            return FileResponse(os.path.join(mood_dir, random.choice(files)))
+    parent = FEELING_FALLBACKS.get(mood_clean)
+    if parent:
+        parent_dir = os.path.join(base_dir, parent)
+        if os.path.isdir(parent_dir):
+            files = [f for f in os.listdir(parent_dir) if f.endswith(".png")]
+            if files:
+                return FileResponse(os.path.join(parent_dir, random.choice(files)))
+    fallback = os.path.join(base_dir, "neutral", "1.png")
+    if os.path.isfile(fallback):
+        return FileResponse(fallback)
+    return {"error": "feeling image not found"}
+
+
+def _resolve_track_features(mood: str, energy: Optional[float] = None,
+                            bpm: Optional[float] = None, key: Optional[str] = None,
+                            genre: Optional[str] = None,
+                            title: Optional[str] = None, artist: Optional[str] = None,
+                            form: str = "static", seed: int = 0):
+    """Build the analysis AND its PNG-cache key from measured features.
+
+    The *currently playing* track's measured features come from the MCP
+    ``get_now_playing`` payload; any query argument overrides the matching
+    field. Returns ``(DummyAnalysis, cache_key, track_id)`` so callers can do an
+    exact per-track still lookup without re-rendering.
+
+    ``energy`` and ``bpm`` default to *None* so that omitting them resolves
+    to the live track's measured values instead of the route's previous
+    ad-hoc defaults (0.5 / 120.0), which would have hidden the song's shape.
+    """
+    import urllib.request as _urlreq
+
+    mood = mood or "neutral"
+    match = {}
+    payload = {}
+    try:
+        with _urlreq.urlopen(_NOW_PLAYING_URL, timeout=3) as r:
+            payload = json.load(r)
+        match = payload.get("library_match") or {}
+    except Exception:
+        pass  # MCP offline -> query parameters govern the render
+
+    def pick(override, current):
+        return override if override is not None else current
+
+    track_id = payload.get("track_id") if isinstance(payload, dict) else None
+
+    # Fallback: if MCP did not populate library_match, check Postgres directly
+    # in case analysis/genre landed since the MCP cache or only partial rows exist.
+    if not match and track_id is not None:
+        try:
+            with localcache.connect() as conn:
+                cur = conn.cursor()
+                cur.execute(
+                    "SELECT a.detected_key, a.bpm, a.energy, g.genre "
+                    "FROM tracks t "
+                    "LEFT JOIN track_analysis a ON a.track_id = t.track_id "
+                    "LEFT JOIN track_genre g ON g.track_id = t.track_id "
+                    "WHERE t.track_id = %s",
+                    (track_id,),
+                )
+                row = cur.fetchone()
+                if row is not None:
+                    row_dict = dict(row)
+                    if any(row_dict.get(k) is not None for k in ("detected_key", "bpm", "energy", "genre")):
+                        match = {
+                            "key": row_dict.get("detected_key"),
+                            "bpm": float(row_dict["bpm"]) if row_dict.get("bpm") is not None else None,
+                            "energy": float(row_dict["energy"]) if row_dict.get("energy") is not None else None,
+                            "genre": row_dict.get("genre") or "",
+                        }
+        except Exception:
+            pass
+
+    has_measured = bool(match) or any(
+        x is not None for x in (energy, bpm, key, genre)
+    )
+
+    # Resolve each field: query arg wins, else the live track's measurement.
+    # energy/bpm default to None so omission resolves to the live track's shape.
+    raw_match_energy = match.get("energy")
+    raw_match_bpm = match.get("bpm")
+    res_energy = float(energy) if energy is not None else float(raw_match_energy if raw_match_energy is not None else 0.5)
+    res_bpm = float(bpm) if bpm is not None else float(raw_match_bpm if raw_match_bpm is not None else 120.0)
+    resolved_key = key if key is not None else (match.get("key") or "G# minor")
+    res_title = pick(title, (payload.get("title") or "").strip())
+    res_artist = pick(artist, (payload.get("artist") or "").strip())
+    res_genre = pick(genre, (match.get("genre") if match else "") or ("trip hop" if has_measured else ""))
+    res_form = pick(form, match.get("form") or "static")
+
+    analysis = mood_still.DummyAnalysis(
+        energy=res_energy,
+        bpm=res_bpm,
+        brightness=res_energy,
+        resolved_key=resolved_key,
+        detected_key=resolved_key if has_measured else "",
+        genre=res_genre,
+        form=res_form or "static",
+        title=res_title or "",
+        artist=res_artist or "",
+        has_measured_metadata=has_measured,
+    )
+    cache_key = (
+        mood, res_energy, res_bpm, resolved_key,
+        res_genre, res_title or "", res_artist or "",
+        res_form or "static", int(seed), has_measured,
+    )
+    return analysis, cache_key, track_id
+
+
+def _resolve_timeline_state(elapsed: Optional[float], track_id: Optional[int],
+                            bpm: float = 120.0) -> tuple[str, float, str, str, str]:
+    """Resolve the v2-timeline state for the currently playing track.
+
+    Given the current playback position (``elapsed`` seconds) this returns
+    (1) the *current highlighted word* from the lyrics v2 timeline,
+    (2) the active-line progress (0..1) used as the ``phase`` input,
+    (3) the *current mood* tag from the mood v2 timeline (``track_moods``),
+    and (4) the *current chord* (name + Roman numeral) from the chords v2
+    timeline (``track_chords``).
+
+    When ``elapsed`` is omitted, returns the default snapshot phase (0.37) so
+    static requests render an active ring composition instead of collapsing to 0.
+    When ``elapsed`` is provided for a track without a lyrics timeline, phase
+    advances deterministically with the beat period (``bpm``).
+    """
+    highlighted_word = ""
+    phase = 0.37
+    current_mood = ""
+    chord_name = ""
+    current_roman = ""
+
+    if elapsed is None:
+        return highlighted_word, phase, current_mood, chord_name, current_roman
+
+    # Default beat-driven phase when elapsed is provided, overridden if lyrics timeline exists
+    phase = (0.37 + (float(elapsed) * (float(bpm or 120.0) / 60.0) * 0.25)) % 1.0
+
+    if track_id is None:
+        return highlighted_word, phase, current_mood, chord_name, current_roman
+
+    try:
+        # Lyrics timeline is served from the local cache.
+        with localcache.connect() as conn:
+            lyrics = localcache.get_lyrics_by_track_id(track_id, conn)
+            if lyrics is not None:
+                tl = timeline_from_lyrics(lyrics)
+                if tl is not None:
+                    word_idx = tl.word_index(elapsed)
+                    if 0 <= word_idx < len(tl.lines):
+                        highlighted_word = tl.lines[word_idx][1]
+                    phase = float(tl.active_fraction(elapsed))
+
+        # Mood + chord v2 timelines live in PostgreSQL.
+        pool = localcache.get_pool()
+        conn = pool.getconn()
+        try:
+            stored_mood = mood_timeline.load(track_id, conn)
+            if stored_mood is not None:
+                seg = mood_timeline.at(stored_mood, elapsed)
+                if seg is not None:
+                    current_mood = str(seg.get("mood") or "")
+
+            stored_chord = chord_timeline.load(track_id, conn)
+            if stored_chord is not None:
+                seg = chord_timeline.at(stored_chord, elapsed)
+                if seg is not None:
+                    chord_name = str(seg.get("chord") or "")
+                    chord_roman = str(seg.get("chord_roman") or "")
+                    if not chord_name:
+                        chord_name = chord_roman
+                    current_roman = chord_roman
+        finally:
+            pool.putconn(conn)
+    except Exception:
+        log.debug("v2-timeline resolution failed for track %s at %.2f",
+                  track_id, elapsed, exc_info=True)
+
+    return highlighted_word, phase, current_mood, chord_name, current_roman
+
+
+@app.get("/api/mood-still")
+def get_mood_still(mood: str = "neutral", energy: Optional[float] = None,
+                   bpm: Optional[float] = None, key: Optional[str] = None,
+                   genre: Optional[str] = None,
+                   title: Optional[str] = None, artist: Optional[str] = None,
+                   form: str = "static", seed: int = 0,
+                   elapsed: Optional[float] = None):
+    """Render the generative mood still for a track's measured features.
+
+    Parameters resolve to the *currently playing* track's measured features
+    (``energy``, ``bpm``, ``key``, ``genre``, ``title``, ``artist``) via the
+    MCP ``get_now_playing`` payload, unless the caller overrides a single value
+    through a query argument. If ``elapsed`` is supplied the route also resolves
+    the current highlighted word and current mood from the stored v2 timelines
+    (lyrics + ``track_moods``) so the same track renders a different still as it
+    progresses; the timeline state is folded into the PNG-cache key so the same
+    song yields a fresh image at each position.
+    """
+    from collections import OrderedDict
+    from io import BytesIO
+    from fastapi.responses import StreamingResponse, Response
+    from karaoke import mood_still
+
+    # Resolve the track's measured features. Query arguments override the
+    # currently playing song, so callers can still test ad-hoc shapes.
+    analysis, cache_key, track_id = _resolve_track_features(mood, energy, bpm, key,
+                                                            genre, title, artist, form,
+                                                            seed)
+
+    # Quantize elapsed to 0.1s for deterministic caching and rendering
+    q_elapsed = round(float(elapsed), 1) if elapsed is not None else None
+
+    # Resolve the v2-timeline state (current highlighted word + active phase +
+    # current mood + current chord) so the same track renders a different still
+    # as it progresses. The chord drives the hue; mood shifts it further.
+    highlighted_word, phase, current_mood, chord_name, chord_roman = _resolve_timeline_state(
+        q_elapsed, track_id, bpm=analysis.bpm
+    )
+    analysis.highlighted_word = highlighted_word
+    analysis.phase = round(phase, 4)
+    analysis.current_mood = current_mood
+    # chord_roman (Roman numeral, e.g. "bII", "i", "IV") drives the hue offset;
+    # chord_name (e.g. "F", "Gm6", "Em") drives the quality -> saturation/value.
+    analysis.chord_roman = chord_roman
+    analysis.chord = {"chord": chord_name} if chord_name else {}
+    # Fold the timeline state into the PNG-cache key so the same song yields a
+    # fresh still whenever its lyrics / mood / chord timeline position changes.
+    cache_key = cache_key + (q_elapsed, highlighted_word, current_mood, chord_name, chord_roman, analysis.phase)
+
+    _png_cache = getattr(get_mood_still, "_png_cache", None)
+    if not isinstance(_png_cache, OrderedDict):
+        _png_cache = OrderedDict(_png_cache or {})
+        get_mood_still._png_cache = _png_cache
+    cached = _png_cache.get(cache_key)
+    if cached is not None:
+        _png_cache.move_to_end(cache_key)
+        return Response(content=cached, media_type="image/png")
+    pixels = mood_still.render(analysis, mood or "neutral", int(seed), elapsed=q_elapsed)
+    img_io = BytesIO()
+    pixels.save(img_io, "PNG", optimize=False)
+    data = img_io.getvalue()
+    _png_cache[cache_key] = data
+    while len(_png_cache) > 32:
+        _png_cache.popitem(last=False)
+    return Response(content=data, media_type="image/png")
+
+@app.get("/api/mood-cover-image")
+def get_mood_cover_image(mood: str = "neutral", art_url: Optional[str] = None, library: bool = True):
+    """Return the active song album cover, or a mood-matched cached cover from the library.
+
+    library=0 keeps to the active song: when its art cannot be read this is a 404, never a library cover.
+    """
+    import os, random
+    from fastapi.responses import FileResponse, RedirectResponse
+    from urllib.parse import urlparse, unquote
+    from fastapi.responses import Response
+    from karaoke import moodframe
+
+    def _read_now(path: str):
+        # The player's art lives in a short-lived Chrome temp file that can be
+        # deleted between an exists() check and FileResponse opening it (which
+        # then raised mid-response: a 500 and a broken stage). Read the bytes
+        # immediately; None means gone, so fall through to the mood pool.
+        try:
+            with open(path, "rb") as fh:
+                data = fh.read()
+        except OSError:
+            return None
+        return Response(data, headers={"Cache-Control": "no-store"},
+                        media_type="image/png" if data.startswith(b"\x89PNG") else
+                        "image/jpeg" if data.startswith(b"\xff\xd8") else
+                        "image/webp" if data[:4] == b"RIFF" else "application/octet-stream")
+
+    if art_url:
+        if art_url.startswith("file://") or (os.path.isabs(art_url) and os.path.exists(art_url)):
+            local = unquote(urlparse(art_url).path) if art_url.startswith("file://") else art_url
+            resp = _read_now(local)
+            if resp is not None:
+                return resp
+        elif art_url.startswith("http://") or art_url.startswith("https://"):
+            import hashlib, requests
+            from . import coverart
+            cache_dir = coverart.art_cache_dir()
+            h = hashlib.sha256(art_url.encode()).hexdigest()[:16]
+            local_cache = cache_dir / f"spotify_{h}.jpg"
+            if local_cache.is_file():
+                resp = _read_now(str(local_cache))
+                if resp is not None:
+                    return resp
+            try:
+                r = requests.get(art_url, timeout=3.5)
+                if r.status_code == 200 and r.content:
+                    local_cache.write_bytes(r.content)
+                    return Response(r.content, headers={"Cache-Control": "public, max-age=86400"},
+                                    media_type="image/jpeg" if r.content.startswith(b"\xff\xd8") else "image/png")
+            except Exception:
+                pass
+
+    if not library:
+        raise HTTPException(status_code=404, detail="No current artwork")
+    pool = moodframe.art_pool()
+    if pool:
+        try:
+            scored = moodframe.score_pool(pool, mood or "neutral", limit=12)
+            winner = moodframe.choose(scored)
+            if winner:
+                return FileResponse(str(winner[1]))
+            return FileResponse(str(random.choice(pool)))
+        except Exception:
+            return FileResponse(str(random.choice(pool)))
+
+    base_dir = os.path.join(os.path.dirname(__file__), "static", "images", "moods")
+    fallback = os.path.join(base_dir, "neutral", "1.png")
+    if os.path.isfile(fallback):
+        return FileResponse(fallback)
+
+    # Procedural generation fallback so there is ALWAYS a base image for the mood mosaic:
+    try:
+        from PIL import Image
+        import io
+        from karaoke import moodart
+        class DummyGen:
+            energy = 0.5
+            bpm = 120.0
+            brightness = 0.5
+            resolved_key = None
+            detected_key = None
+        pixels = moodart.generate(DummyGen(), mood or "neutral", 64, 64)
+        img = Image.new("RGB", (64, 64))
+        img.putdata([pixels[r][c] for r in range(64) for c in range(64)])
+        bio = io.BytesIO()
+        img.save(bio, "PNG")
+        return Response(content=bio.getvalue(), media_type="image/png")
+    except Exception:
+        pass
+    return {"error": "no cover available"}
 
 
 @app.get("/api/stage/stream")

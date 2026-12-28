@@ -563,30 +563,75 @@ def clear_ytmusic_playlist(
         return False
 
 
+def format_playlist_display_name(
+    playlist_id: str,
+    playlist_name: Optional[str] = None,
+) -> str:
+    """Return a clean human-readable title for a DJ/custom playlist."""
+    raw = (playlist_name or "").strip()
+    if not raw:
+        pid = (playlist_id or "").strip()
+        if not pid or pid.lower() in ("dj-list", "karaoke: dj list", "karaoke ai dj list"):
+            return "Karaoke: DJ List"
+        if pid.startswith(("PL", "VL", "RD", "OLAK5")):
+            return "Karaoke: DJ List"
+        words = [w for w in re.split(r"[-_\s]+", pid) if w]
+        titled = " ".join(w.upper() if (w.isupper() and len(w) <= 4) else w.capitalize() for w in words)
+        return f"Karaoke: {titled}" if not titled.lower().startswith("karaoke") else titled
+    if raw.lower() in ("dj-list", "karaoke: dj list", "karaoke ai dj list"):
+        return "Karaoke: DJ List"
+    return raw if raw.lower().startswith("karaoke") else f"Karaoke: {raw}"
+
+
 def resolve_or_create_dj_playlist(
     name: str = "Karaoke: DJ List",
     client: Optional[YTMusicClient] = None,
     conn: Optional[Connection] = None,
+    playlist_key: str = "dj-list",
 ) -> tuple[str, str]:
-    """Find or create the Karaoke DJ playlist in YouTube Music.
+    """Find or create a Karaoke DJ playlist (default or custom slug) in YouTube Music.
 
     Returns:
         (playlist_id, playlist_url)
     """
+    is_default_dj = playlist_key in ("", "dj-list", "Karaoke: DJ List") and name in ("", "Karaoke: DJ List")
+    if not is_default_dj and name == "Karaoke: DJ List":
+        name = format_playlist_display_name(playlist_key)
+
+    if playlist_key.startswith(("PL", "VL", "RD", "OLAK5")):
+        return playlist_key, f"https://music.youtube.com/playlist?list={playlist_key}"
+
     # 1. Check localcache first
     own_conn = conn is None
     c = conn or localcache.connect()
     try:
-        pl = localcache.find_saved_playlist_by_id("dj-list", conn=c)
-        if pl and pl.get("url") and "list=PL" in pl["url"]:
-            pid = pl["url"].split("list=")[-1].split("&")[0]
-            return pid, pl["url"]
+        if is_default_dj:
+            pl = localcache.find_saved_playlist_by_id("dj-list", conn=c)
+            if pl and pl.get("url") and "list=PL" in pl["url"]:
+                pid = pl["url"].split("list=")[-1].split("&")[0]
+                return pid, pl["url"]
+        else:
+            cur = c.cursor()
+            cur.execute(
+                "SELECT playlist_id, url FROM saved_playlists WHERE playlist_id = %s",
+                (playlist_key,),
+            )
+            exact = cur.fetchone()
+            if exact and exact.get("url") and "list=PL" in exact["url"]:
+                pid = exact["url"].split("list=")[-1].split("&")[0]
+                return pid, exact["url"]
 
         cur = c.cursor()
-        cur.execute(
-            "SELECT playlist_id, url FROM saved_playlists WHERE (name ILIKE %s OR playlist_id = 'dj-list') AND url LIKE '%%list=PL%%' LIMIT 1",
-            (f"%{name}%",),
-        )
+        if is_default_dj:
+            cur.execute(
+                "SELECT playlist_id, url FROM saved_playlists WHERE (name ILIKE %s OR playlist_id = 'dj-list') AND url LIKE '%%list=PL%%' LIMIT 1",
+                (f"%{name}%",),
+            )
+        else:
+            cur.execute(
+                "SELECT playlist_id, url FROM saved_playlists WHERE (lower(name) = lower(%s) OR playlist_id = %s) AND url LIKE '%%list=PL%%' LIMIT 1",
+                (name, playlist_key),
+            )
         row = cur.fetchone()
         if row and row["url"]:
             pid = row["playlist_id"] if str(row["playlist_id"]).startswith("PL") else row["url"].split("list=")[-1].split("&")[0]
@@ -601,9 +646,12 @@ def resolve_or_create_dj_playlist(
         yt.require_auth()
         playlists = yt.get_library_playlists(limit=500)
         target_id = None
+        acceptable = {name.lower(), playlist_key.lower()}
+        if is_default_dj:
+            acceptable |= {"karaoke: dj list", "karaoke dj list", "dj-list"}
         for p in playlists:
             title = str(p.get("title") or "").strip().lower()
-            if title in (name.lower(), "karaoke: dj list", "karaoke dj list", "dj-list"):
+            if title in acceptable:
                 target_id = str(p.get("playlistId") or "")
                 break
 
@@ -617,23 +665,38 @@ def resolve_or_create_dj_playlist(
 
         url = f"https://music.youtube.com/playlist?list={target_id}"
 
-        # Persist locally under target_id and remove duplicate legacy 'dj-list' row
-        with (conn or localcache.connect()) as c2:
+        # Persist locally under target_id and migrate any local tracks stored under playlist_key
+        own2 = conn is None
+        c2 = conn or localcache.connect()
+        try:
+            existing_local = localcache.get_saved_playlist_tracks(playlist_key, conn=c2) if playlist_key != target_id else []
             localcache.save_playlist(
                 target_id,
                 name,
                 search_query="",
-                tracks=None,
+                tracks=existing_local if existing_local else None,
                 url=url,
                 source_kind="dj",
                 conn=c2,
             )
-            c2.execute("DELETE FROM saved_playlists WHERE playlist_id = 'dj-list'")
-            c2.execute("DELETE FROM saved_playlist_tracks WHERE playlist_id = 'dj-list'")
+            if existing_local:
+                vids = [str(t.get("video_id") or "") for t in existing_local if t.get("video_id")]
+                if vids:
+                    try:
+                        yt.add_playlist_items(target_id, vids, duplicates=False)
+                    except Exception:
+                        pass
+            if playlist_key != target_id:
+                c2.execute("DELETE FROM saved_playlists WHERE playlist_id = %s", (playlist_key,))
+                c2.execute("DELETE FROM saved_playlist_tracks WHERE playlist_id = %s", (playlist_key,))
+        finally:
+            if own2:
+                c2.close()
         return target_id, url
     except Exception as exc:
-        log.warning("Could not reach YouTube Music API, falling back to local dj-list: %s", exc)
-        return "dj-list", ""
+        fallback_id = "dj-list" if is_default_dj else playlist_key
+        log.warning("Could not reach YouTube Music API, falling back to local %s: %s", fallback_id, exc)
+        return fallback_id, ""
 
 
 def reconcile_playlist_with_remote(
@@ -783,8 +846,19 @@ def import_ytmusic_playlist_to_library(
     conn: Optional[Connection] = None,
     resolve_lyrics: bool = True,
     client: Optional[YTMusicClient] = None,
+    enqueue_postprocess: bool = False,
 ) -> dict[str, Any]:
-    """Import tracks from a YouTube Music playlist into local SQLite."""
+    """Import tracks from a YouTube Music playlist into local SQLite.
+
+    ``enqueue_postprocess`` additionally publishes each newly-touched track to
+    the real post-processing pipeline (download, key/BPM analysis, mood,
+    chords, CLAP vectors) via ``postprocess_queue.publish_postprocess_task``.
+    Off by default: plain import only adds library rows + lyrics, matching
+    existing callers' expectations. Gated per-track on
+    ``postprocess_queue.needs_postprocessing`` so tracks the library already
+    has fully analyzed (common overlap for a classic-rock/80s mix) don't get
+    a wasted re-download and worker slot.
+    """
     from . import lyrics
 
     yt = client or YTMusicClient()
@@ -799,6 +873,8 @@ def import_ytmusic_playlist_to_library(
         "added_tracks": 0,
         "synced_lyrics": 0,
         "plain_lyrics": 0,
+        "enqueued": 0,
+        "already_analyzed": 0,
         "items": [],
     }
 
@@ -836,11 +912,125 @@ def import_ytmusic_playlist_to_library(
                 "url": url,
                 "has_synced": bool(ly and ly.synced_raw),
             })
+
+            if enqueue_postprocess and track_id is not None:
+                from . import postprocess_queue
+                pending = postprocess_queue.needs_postprocessing(track_id, c)
+                if pending:
+                    if postprocess_queue.publish_postprocess_task(artist, title, url, full=True):
+                        stats["enqueued"] += 1
+                else:
+                    stats["already_analyzed"] += 1
     finally:
         if own_conn:
             c.close()
 
     return stats
+
+
+@dataclass
+class BiSyncResult:
+    """Outcome of a bi-directional YouTube Music playlist sync."""
+
+    playlist_id: str = ""
+    name: str = ""
+    remote_total: int = 0
+    remote_imported: int = 0
+    remote_synced_lyrics: int = 0
+    local_candidates: int = 0
+    local_added_to_remote: int = 0
+    already_synced: int = 0
+    dry_run: bool = False
+
+
+def bidirectional_sync_ytmusic_playlist(
+    *,
+    name: str = DEFAULT_PLAYLIST_NAME,
+    playlist_id: Optional[str] = None,
+    dry_run: bool = False,
+    resolve_lyrics: bool = True,
+    client: Optional[YTMusicClient] = None,
+    conn: Optional[sqlite3.Connection] = None,
+) -> BiSyncResult:
+    """Perform a bi-directional sync between local SQLite library and a YouTube Music playlist.
+
+    1. Imports any tracks present on YT Music into local SQLite + fetches lyrics.
+    2. Exports local karaoke-ready tracks back to the YT Music playlist.
+    """
+    yt = client or YTMusicClient()
+    result = BiSyncResult(name=name, dry_run=dry_run)
+
+    own_conn = conn is None
+    c = conn or localcache.connect()
+
+    try:
+        # Step 1: Resolve target playlist ID
+        target_id = playlist_id
+        if not target_id:
+            yt.require_auth()
+            playlists = yt.get_library_playlists(limit=100)
+            for pl in playlists:
+                if pl.get("title", "").strip().lower() == name.strip().lower():
+                    target_id = pl.get("playlistId")
+                    break
+
+        if not target_id and not dry_run:
+            candidates = karaoke_tracks(c)
+            vids = [cand.video_id for cand in candidates if cand.video_id]
+            target_id = yt.create_playlist(
+                title=name,
+                description=DEFAULT_DESCRIPTION,
+                privacy_status="PRIVATE",
+                video_ids=vids[:50],
+            )
+            result.local_added_to_remote = len(vids[:50])
+
+        result.playlist_id = target_id or "dry-run"
+
+        # Step 2: Remote -> Local Sync (Import items added on YT Music)
+        if target_id and target_id != "dry-run":
+            remote_tracks = yt.get_playlist_tracks(target_id, limit=500)
+            result.remote_total = len(remote_tracks)
+
+            for t in remote_tracks:
+                artist = t["artist"]
+                title = t["title"]
+                album = str(t.get("album") or "")
+                duration = t.get("duration_seconds")
+                url = t["url"]
+
+                if not dry_run:
+                    localcache.add_track_source(
+                        artist, title, album=album, duration=duration,
+                        url=url, kind="youtube_music", conn=c
+                    )
+
+                    if resolve_lyrics:
+                        from . import lyrics
+                        ly = lyrics.fetch_lrclib(artist, title, album, duration)
+                        if ly and ly.synced_raw:
+                            result.remote_synced_lyrics += 1
+                        localcache.add_track_and_lyrics(
+                            artist, title, ly, album=album, duration=duration, conn=c
+                        )
+                result.remote_imported += 1
+
+        # Step 3: Local -> Remote Sync (Export local karaoke-ready tracks)
+        export_res = export_synced_tracks_to_ytmusic(
+            name=name,
+            dry_run=dry_run,
+            client=yt,
+            conn=c,
+        )
+        result.local_candidates = export_res.candidates
+        result.local_added_to_remote += export_res.added
+        result.already_synced = export_res.already_present
+
+    finally:
+        if own_conn:
+            c.close()
+
+    return result
 
 
 def interactive_setup_auth() -> None:
@@ -877,7 +1067,9 @@ def ytmusic_playlist_main(argv: list[str] | None = None) -> None:
     )
     parser.add_argument("--list", action="store_true", help="List YouTube Music playlists in your library")
     parser.add_argument("--sync", action="store_true", help="Sync karaoke-ready tracks to YouTube Music playlist")
+    parser.add_argument("--bidirectional", action="store_true", help="Perform bi-directional sync (remote <-> local)")
     parser.add_argument("--import-playlist", metavar="PLAYLIST_ID", help="Import a YouTube Music playlist into local library")
+    parser.add_argument("--enqueue", action="store_true", help="Also publish imported tracks to the post-processing pipeline (download, key/BPM, mood, chords, CLAP vectors)")
     parser.add_argument("--name", default=DEFAULT_PLAYLIST_NAME, help=f"Playlist name (default: '{DEFAULT_PLAYLIST_NAME}')")
     parser.add_argument("--limit", type=int, help="Limit number of tracks to export")
     parser.add_argument("--dry-run", action="store_true", help="Preview actions without modifying YouTube Music")
@@ -910,10 +1102,37 @@ def ytmusic_playlist_main(argv: list[str] | None = None) -> None:
 
     if args.import_playlist:
         print(f"Importing YouTube Music playlist {args.import_playlist}...")
-        stats = import_ytmusic_playlist_to_library(args.import_playlist, client=client)
+        stats = import_ytmusic_playlist_to_library(
+            args.import_playlist, client=client, enqueue_postprocess=args.enqueue,
+        )
         print(f"Imported {stats['added_tracks']}/{stats['total_tracks']} tracks:")
         print(f" - Synced lyrics matched: {stats['synced_lyrics']}")
         print(f" - Plain lyrics matched:  {stats['plain_lyrics']}")
+        if args.enqueue:
+            print(f" - Enqueued for analysis: {stats['enqueued']}")
+            print(f" - Already analyzed:      {stats['already_analyzed']}")
+        return
+
+    if args.bidirectional:
+        print(f"Bi-directional syncing playlist '{args.name}'...")
+        try:
+            res = bidirectional_sync_ytmusic_playlist(
+                name=args.name,
+                dry_run=args.dry_run,
+                client=client,
+            )
+            print(f"Playlist: {res.name} (ID: {res.playlist_id})")
+            print(f" - Remote Total:        {res.remote_total}")
+            print(f" - Remote Imported:     {res.remote_imported}")
+            print(f" - Remote Synced Lyrics: {res.remote_synced_lyrics}")
+            print(f" - Local Candidates:    {res.local_candidates}")
+            print(f" - Added to Remote:     {res.local_added_to_remote}")
+            print(f" - Already Synced:      {res.already_synced}")
+            if res.dry_run:
+                print("[DRY RUN] No changes were made.")
+        except YTMusicAuthError as exc:
+            print(f"Authentication required: {exc}")
+            sys.exit(1)
         return
 
     if args.sync or not (args.list or args.import_playlist):

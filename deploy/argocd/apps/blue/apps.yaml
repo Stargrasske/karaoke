@@ -1,0 +1,74 @@
+# Argo CD Applications for the legacy (blue) kind cluster.
+# One Argo CD per cluster, managing only itself. Sync is deliberately MANUAL:
+# `argocd --core --kube-context kind-karaoke app sync <name>`.
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: karaoke-blue
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: karaoke
+    karaoke.color: blue
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/violetina/karaoke.git
+    targetRevision: main
+    path: deploy/kustomize/overlays/blue/karaoke
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: karaoke
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: argo-events-blue
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: karaoke
+    karaoke.color: blue
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/violetina/karaoke.git
+    targetRevision: main
+    path: deploy/kustomize/overlays/blue/argo-events
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: argo-events
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: opensearch-blue
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: karaoke
+    karaoke.color: blue
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/violetina/karaoke.git
+    targetRevision: main
+    path: deploy/kustomize/overlays/blue/opensearch
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default
+---
+apiVersion: argoproj.io/v1alpha1
+kind: Application
+metadata:
+  name: opensearch-dashboards-blue
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: karaoke
+    karaoke.color: blue
+spec:
+  project: default
+  source:
+    repoURL: https://github.com/violetina/karaoke.git
+    targetRevision: main
+    path: deploy/kustomize/overlays/blue/opensearch-dashboards
+  destination:
+    server: https://kubernetes.default.svc
+    namespace: default

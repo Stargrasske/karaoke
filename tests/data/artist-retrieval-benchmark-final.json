@@ -1,0 +1,843 @@
+{
+  "generated": "2026-11-29T15:22:53.118704+00:00",
+  "source_index": "karaoke-artist-cache",
+  "index": "karaoke-artist-rag",
+  "model": "all-MiniLM-L6-v2",
+  "k": 5,
+  "fetch": 20,
+  "w_knn": 12.0,
+  "questions": [
+    {
+      "question": "Which artist was a member of Harry James and His Orchestra?",
+      "type": "member_of",
+      "hook": "Harry James and His Orchestra",
+      "expected_id": "Q40912",
+      "expected_name": "Frank Sinatra"
+    },
+    {
+      "question": "Which artist was a member of Tommy Dorsey and His Orchestra?",
+      "type": "member_of",
+      "hook": "Tommy Dorsey and His Orchestra",
+      "expected_id": "Q40912",
+      "expected_name": "Frank Sinatra"
+    },
+    {
+      "question": "Who is also known as Frank Vincent Zappa?",
+      "type": "alias",
+      "hook": "Frank Vincent Zappa",
+      "expected_id": "Q127330",
+      "expected_name": "Frank Zappa"
+    },
+    {
+      "question": "Who is also known as LaMarr Bruister?",
+      "type": "alias",
+      "hook": "LaMarr Bruister",
+      "expected_id": "Q127330",
+      "expected_name": "Frank Zappa"
+    },
+    {
+      "question": "Who is also known as Django Reinhart?",
+      "type": "alias",
+      "hook": "Django Reinhart",
+      "expected_id": "Q44122",
+      "expected_name": "Django Reinhardt"
+    },
+    {
+      "question": "Who is also known as Jean Reinhardt?",
+      "type": "alias",
+      "hook": "Jean Reinhardt",
+      "expected_id": "Q44122",
+      "expected_name": "Django Reinhardt"
+    },
+    {
+      "question": "Which artist was a member of Million Dollar Quartet?",
+      "type": "member_of",
+      "hook": "Million Dollar Quartet",
+      "expected_id": "Q42775",
+      "expected_name": "Johnny Cash"
+    },
+    {
+      "question": "Tell me about the side project Million Dollar Quartet.",
+      "type": "side_project",
+      "hook": "Million Dollar Quartet",
+      "expected_id": "Q42775",
+      "expected_name": "Johnny Cash"
+    },
+    {
+      "question": "Which artist was a member of Crosby, Stills, Nash & Young?",
+      "type": "member_of",
+      "hook": "Crosby, Stills, Nash & Young",
+      "expected_id": "Q633",
+      "expected_name": "Neil Young"
+    },
+    {
+      "question": "Tell me about the side project Crosby, Stills, Nash & Young.",
+      "type": "side_project",
+      "hook": "Crosby, Stills, Nash & Young",
+      "expected_id": "Q633",
+      "expected_name": "Neil Young"
+    },
+    {
+      "question": "Which act has Atticus Ross as a member?",
+      "type": "member",
+      "hook": "Atticus Ross",
+      "expected_id": "Q11647",
+      "expected_name": "Nine Inch Nails"
+    },
+    {
+      "question": "Who is also known as N.I.N.?",
+      "type": "alias",
+      "hook": "N.I.N.",
+      "expected_id": "Q11647",
+      "expected_name": "Nine Inch Nails"
+    },
+    {
+      "question": "Who is also known as Thomas Alan Waits?",
+      "type": "alias",
+      "hook": "Thomas Alan Waits",
+      "expected_id": "Q184805",
+      "expected_name": "Tom Waits"
+    },
+    {
+      "question": "Who is also known as Tom Waites?",
+      "type": "alias",
+      "hook": "Tom Waites",
+      "expected_id": "Q184805",
+      "expected_name": "Tom Waits"
+    },
+    {
+      "question": "Which act has Bruce Dickinson as a member?",
+      "type": "member",
+      "hook": "Bruce Dickinson",
+      "expected_id": "Q42482",
+      "expected_name": "Iron Maiden"
+    },
+    {
+      "question": "Which act has Steve Harris as a member?",
+      "type": "member",
+      "hook": "Steve Harris",
+      "expected_id": "Q42482",
+      "expected_name": "Iron Maiden"
+    },
+    {
+      "question": "Who is also known as Ella Fitzgerard?",
+      "type": "alias",
+      "hook": "Ella Fitzgerard",
+      "expected_id": "Q1768",
+      "expected_name": "Ella Fitzgerald"
+    },
+    {
+      "question": "Who is also known as Ella Fiztgerald?",
+      "type": "alias",
+      "hook": "Ella Fiztgerald",
+      "expected_id": "Q1768",
+      "expected_name": "Ella Fitzgerald"
+    },
+    {
+      "question": "Who is also known as Bolshem People?",
+      "type": "alias",
+      "hook": "Bolshem People",
+      "expected_id": "Q1550383",
+      "expected_name": "Ozric Tentacles"
+    },
+    {
+      "question": "Who is also known as Ozrics?",
+      "type": "alias",
+      "hook": "Ozrics",
+      "expected_id": "Q1550383",
+      "expected_name": "Ozric Tentacles"
+    }
+  ],
+  "summary": {
+    "lexical": {
+      "recall": 0.6,
+      "mrr": 0.475,
+      "n": 20,
+      "recall@2": 0.5,
+      "median_ms": 3.6,
+      "p95_ms": 4.0,
+      "by_type": {
+        "alias": {
+          "recall": 1.0,
+          "mrr": 0.841,
+          "n": 11
+        },
+        "member": {
+          "recall": 0.0,
+          "mrr": 0.0,
+          "n": 3
+        },
+        "member_of": {
+          "recall": 0.0,
+          "mrr": 0.0,
+          "n": 4
+        },
+        "side_project": {
+          "recall": 0.5,
+          "mrr": 0.125,
+          "n": 2
+        }
+      }
+    },
+    "knn": {
+      "recall": 0.8,
+      "mrr": 0.577,
+      "n": 20,
+      "recall@2": 0.6,
+      "median_ms": 3.2,
+      "p95_ms": 4.0,
+      "by_type": {
+        "alias": {
+          "recall": 0.909,
+          "mrr": 0.708,
+          "n": 11
+        },
+        "member": {
+          "recall": 0.333,
+          "mrr": 0.167,
+          "n": 3
+        },
+        "member_of": {
+          "recall": 1.0,
+          "mrr": 0.688,
+          "n": 4
+        },
+        "side_project": {
+          "recall": 0.5,
+          "mrr": 0.25,
+          "n": 2
+        }
+      }
+    },
+    "hybrid": {
+      "recall": 0.6,
+      "mrr": 0.483,
+      "n": 20,
+      "recall@2": 0.5,
+      "median_ms": 5.1,
+      "p95_ms": 5.9,
+      "by_type": {
+        "alias": {
+          "recall": 1.0,
+          "mrr": 0.848,
+          "n": 11
+        },
+        "member": {
+          "recall": 0.0,
+          "mrr": 0.0,
+          "n": 3
+        },
+        "member_of": {
+          "recall": 0.0,
+          "mrr": 0.0,
+          "n": 4
+        },
+        "side_project": {
+          "recall": 0.5,
+          "mrr": 0.167,
+          "n": 2
+        }
+      }
+    },
+    "fused": {
+      "recall": 0.8,
+      "mrr": 0.685,
+      "n": 20,
+      "recall@2": 0.75,
+      "median_ms": 6.8,
+      "p95_ms": 7.7,
+      "by_type": {
+        "alias": {
+          "recall": 0.909,
+          "mrr": 0.864,
+          "n": 11
+        },
+        "member": {
+          "recall": 0.333,
+          "mrr": 0.167,
+          "n": 3
+        },
+        "member_of": {
+          "recall": 1.0,
+          "mrr": 0.675,
+          "n": 4
+        },
+        "side_project": {
+          "recall": 0.5,
+          "mrr": 0.5,
+          "n": 2
+        }
+      }
+    }
+  },
+  "details": {
+    "lexical": [
+      {
+        "rank": null,
+        "ms": 5.4172000018297695,
+        "type": "member_of",
+        "question": "Which artist was a member of Harry James and His Orchestra?",
+        "expected": "Frank Sinatra"
+      },
+      {
+        "rank": null,
+        "ms": 3.0164599957061,
+        "type": "member_of",
+        "question": "Which artist was a member of Tommy Dorsey and His Orchestra?",
+        "expected": "Frank Sinatra"
+      },
+      {
+        "rank": 1,
+        "ms": 3.8320259991451167,
+        "type": "alias",
+        "question": "Who is also known as Frank Vincent Zappa?",
+        "expected": "Frank Zappa"
+      },
+      {
+        "rank": 2,
+        "ms": 3.6297040060162544,
+        "type": "alias",
+        "question": "Who is also known as LaMarr Bruister?",
+        "expected": "Frank Zappa"
+      },
+      {
+        "rank": 1,
+        "ms": 3.7678450025850907,
+        "type": "alias",
+        "question": "Who is also known as Django Reinhart?",
+        "expected": "Django Reinhardt"
+      },
+      {
+        "rank": 1,
+        "ms": 3.490712995699141,
+        "type": "alias",
+        "question": "Who is also known as Jean Reinhardt?",
+        "expected": "Django Reinhardt"
+      },
+      {
+        "rank": null,
+        "ms": 3.823980994638987,
+        "type": "member_of",
+        "question": "Which artist was a member of Million Dollar Quartet?",
+        "expected": "Johnny Cash"
+      },
+      {
+        "rank": null,
+        "ms": 3.264938000938855,
+        "type": "side_project",
+        "question": "Tell me about the side project Million Dollar Quartet.",
+        "expected": "Johnny Cash"
+      },
+      {
+        "rank": null,
+        "ms": 3.4201099988422357,
+        "type": "member_of",
+        "question": "Which artist was a member of Crosby, Stills, Nash & Young?",
+        "expected": "Neil Young"
+      },
+      {
+        "rank": 4,
+        "ms": 3.722959998412989,
+        "type": "side_project",
+        "question": "Tell me about the side project Crosby, Stills, Nash & Young.",
+        "expected": "Neil Young"
+      },
+      {
+        "rank": null,
+        "ms": 3.667985998617951,
+        "type": "member",
+        "question": "Which act has Atticus Ross as a member?",
+        "expected": "Nine Inch Nails"
+      },
+      {
+        "rank": 4,
+        "ms": 2.4645099983899854,
+        "type": "alias",
+        "question": "Who is also known as N.I.N.?",
+        "expected": "Nine Inch Nails"
+      },
+      {
+        "rank": 1,
+        "ms": 3.369725003722124,
+        "type": "alias",
+        "question": "Who is also known as Thomas Alan Waits?",
+        "expected": "Tom Waits"
+      },
+      {
+        "rank": 1,
+        "ms": 2.873420999094378,
+        "type": "alias",
+        "question": "Who is also known as Tom Waites?",
+        "expected": "Tom Waits"
+      },
+      {
+        "rank": null,
+        "ms": 3.3950329961953685,
+        "type": "member",
+        "question": "Which act has Bruce Dickinson as a member?",
+        "expected": "Iron Maiden"
+      },
+      {
+        "rank": null,
+        "ms": 3.7412739984574728,
+        "type": "member",
+        "question": "Which act has Steve Harris as a member?",
+        "expected": "Iron Maiden"
+      },
+      {
+        "rank": 1,
+        "ms": 3.4088789980160072,
+        "type": "alias",
+        "question": "Who is also known as Ella Fitzgerard?",
+        "expected": "Ella Fitzgerald"
+      },
+      {
+        "rank": 1,
+        "ms": 3.966427997511346,
+        "type": "alias",
+        "question": "Who is also known as Ella Fiztgerald?",
+        "expected": "Ella Fitzgerald"
+      },
+      {
+        "rank": 1,
+        "ms": 3.61450500349747,
+        "type": "alias",
+        "question": "Who is also known as Bolshem People?",
+        "expected": "Ozric Tentacles"
+      },
+      {
+        "rank": 2,
+        "ms": 3.1400020016008057,
+        "type": "alias",
+        "question": "Who is also known as Ozrics?",
+        "expected": "Ozric Tentacles"
+      }
+    ],
+    "knn": [
+      {
+        "rank": 2,
+        "ms": 3.217669000150636,
+        "type": "member_of",
+        "question": "Which artist was a member of Harry James and His Orchestra?",
+        "expected": "Frank Sinatra"
+      },
+      {
+        "rank": 4,
+        "ms": 3.285736995167099,
+        "type": "member_of",
+        "question": "Which artist was a member of Tommy Dorsey and His Orchestra?",
+        "expected": "Frank Sinatra"
+      },
+      {
+        "rank": 1,
+        "ms": 3.07506099488819,
+        "type": "alias",
+        "question": "Who is also known as Frank Vincent Zappa?",
+        "expected": "Frank Zappa"
+      },
+      {
+        "rank": null,
+        "ms": 3.8504100011778064,
+        "type": "alias",
+        "question": "Who is also known as LaMarr Bruister?",
+        "expected": "Frank Zappa"
+      },
+      {
+        "rank": 1,
+        "ms": 3.9701060013612732,
+        "type": "alias",
+        "question": "Who is also known as Django Reinhart?",
+        "expected": "Django Reinhardt"
+      },
+      {
+        "rank": 3,
+        "ms": 3.2370850021834485,
+        "type": "alias",
+        "question": "Who is also known as Jean Reinhardt?",
+        "expected": "Django Reinhardt"
+      },
+      {
+        "rank": 1,
+        "ms": 3.232887997000944,
+        "type": "member_of",
+        "question": "Which artist was a member of Million Dollar Quartet?",
+        "expected": "Johnny Cash"
+      },
+      {
+        "rank": null,
+        "ms": 3.499940001347568,
+        "type": "side_project",
+        "question": "Tell me about the side project Million Dollar Quartet.",
+        "expected": "Johnny Cash"
+      },
+      {
+        "rank": 1,
+        "ms": 2.9085870046401396,
+        "type": "member_of",
+        "question": "Which artist was a member of Crosby, Stills, Nash & Young?",
+        "expected": "Neil Young"
+      },
+      {
+        "rank": 2,
+        "ms": 3.9847529988037422,
+        "type": "side_project",
+        "question": "Tell me about the side project Crosby, Stills, Nash & Young.",
+        "expected": "Neil Young"
+      },
+      {
+        "rank": null,
+        "ms": 3.4577320038806647,
+        "type": "member",
+        "question": "Which act has Atticus Ross as a member?",
+        "expected": "Nine Inch Nails"
+      },
+      {
+        "rank": 4,
+        "ms": 1.9964090024586767,
+        "type": "alias",
+        "question": "Who is also known as N.I.N.?",
+        "expected": "Nine Inch Nails"
+      },
+      {
+        "rank": 1,
+        "ms": 2.229138000984676,
+        "type": "alias",
+        "question": "Who is also known as Thomas Alan Waits?",
+        "expected": "Tom Waits"
+      },
+      {
+        "rank": 1,
+        "ms": 2.622418003738858,
+        "type": "alias",
+        "question": "Who is also known as Tom Waites?",
+        "expected": "Tom Waits"
+      },
+      {
+        "rank": 2,
+        "ms": 3.214563002984505,
+        "type": "member",
+        "question": "Which act has Bruce Dickinson as a member?",
+        "expected": "Iron Maiden"
+      },
+      {
+        "rank": null,
+        "ms": 3.27943499723915,
+        "type": "member",
+        "question": "Which act has Steve Harris as a member?",
+        "expected": "Iron Maiden"
+      },
+      {
+        "rank": 1,
+        "ms": 2.984871003718581,
+        "type": "alias",
+        "question": "Who is also known as Ella Fitzgerard?",
+        "expected": "Ella Fitzgerald"
+      },
+      {
+        "rank": 1,
+        "ms": 3.1221289973473176,
+        "type": "alias",
+        "question": "Who is also known as Ella Fiztgerald?",
+        "expected": "Ella Fitzgerald"
+      },
+      {
+        "rank": 5,
+        "ms": 3.5424309971858747,
+        "type": "alias",
+        "question": "Who is also known as Bolshem People?",
+        "expected": "Ozric Tentacles"
+      },
+      {
+        "rank": 1,
+        "ms": 3.4936679949169047,
+        "type": "alias",
+        "question": "Who is also known as Ozrics?",
+        "expected": "Ozric Tentacles"
+      }
+    ],
+    "hybrid": [
+      {
+        "rank": null,
+        "ms": 6.9792319991393015,
+        "type": "member_of",
+        "question": "Which artist was a member of Harry James and His Orchestra?",
+        "expected": "Frank Sinatra"
+      },
+      {
+        "rank": null,
+        "ms": 5.551253001613077,
+        "type": "member_of",
+        "question": "Which artist was a member of Tommy Dorsey and His Orchestra?",
+        "expected": "Frank Sinatra"
+      },
+      {
+        "rank": 1,
+        "ms": 5.50231100351084,
+        "type": "alias",
+        "question": "Who is also known as Frank Vincent Zappa?",
+        "expected": "Frank Zappa"
+      },
+      {
+        "rank": 2,
+        "ms": 5.527629000425804,
+        "type": "alias",
+        "question": "Who is also known as LaMarr Bruister?",
+        "expected": "Frank Zappa"
+      },
+      {
+        "rank": 1,
+        "ms": 5.071198997029569,
+        "type": "alias",
+        "question": "Who is also known as Django Reinhart?",
+        "expected": "Django Reinhardt"
+      },
+      {
+        "rank": 1,
+        "ms": 4.28180299786618,
+        "type": "alias",
+        "question": "Who is also known as Jean Reinhardt?",
+        "expected": "Django Reinhardt"
+      },
+      {
+        "rank": null,
+        "ms": 4.963715997291729,
+        "type": "member_of",
+        "question": "Which artist was a member of Million Dollar Quartet?",
+        "expected": "Johnny Cash"
+      },
+      {
+        "rank": null,
+        "ms": 5.320557997038122,
+        "type": "side_project",
+        "question": "Tell me about the side project Million Dollar Quartet.",
+        "expected": "Johnny Cash"
+      },
+      {
+        "rank": null,
+        "ms": 5.12263500422705,
+        "type": "member_of",
+        "question": "Which artist was a member of Crosby, Stills, Nash & Young?",
+        "expected": "Neil Young"
+      },
+      {
+        "rank": 3,
+        "ms": 5.93018600193318,
+        "type": "side_project",
+        "question": "Tell me about the side project Crosby, Stills, Nash & Young.",
+        "expected": "Neil Young"
+      },
+      {
+        "rank": null,
+        "ms": 4.188887003692798,
+        "type": "member",
+        "question": "Which act has Atticus Ross as a member?",
+        "expected": "Nine Inch Nails"
+      },
+      {
+        "rank": 3,
+        "ms": 3.7354439991759136,
+        "type": "alias",
+        "question": "Who is also known as N.I.N.?",
+        "expected": "Nine Inch Nails"
+      },
+      {
+        "rank": 1,
+        "ms": 2.7669609989970922,
+        "type": "alias",
+        "question": "Who is also known as Thomas Alan Waits?",
+        "expected": "Tom Waits"
+      },
+      {
+        "rank": 1,
+        "ms": 4.305016998841893,
+        "type": "alias",
+        "question": "Who is also known as Tom Waites?",
+        "expected": "Tom Waits"
+      },
+      {
+        "rank": null,
+        "ms": 5.334786001185421,
+        "type": "member",
+        "question": "Which act has Bruce Dickinson as a member?",
+        "expected": "Iron Maiden"
+      },
+      {
+        "rank": null,
+        "ms": 4.934311000397429,
+        "type": "member",
+        "question": "Which act has Steve Harris as a member?",
+        "expected": "Iron Maiden"
+      },
+      {
+        "rank": 1,
+        "ms": 4.684281004301738,
+        "type": "alias",
+        "question": "Who is also known as Ella Fitzgerard?",
+        "expected": "Ella Fitzgerald"
+      },
+      {
+        "rank": 1,
+        "ms": 5.483806002303027,
+        "type": "alias",
+        "question": "Who is also known as Ella Fiztgerald?",
+        "expected": "Ella Fitzgerald"
+      },
+      {
+        "rank": 1,
+        "ms": 4.741609001939651,
+        "type": "alias",
+        "question": "Who is also known as Bolshem People?",
+        "expected": "Ozric Tentacles"
+      },
+      {
+        "rank": 2,
+        "ms": 5.379679998441134,
+        "type": "alias",
+        "question": "Who is also known as Ozrics?",
+        "expected": "Ozric Tentacles"
+      }
+    ],
+    "fused": [
+      {
+        "rank": 2,
+        "ms": 8.634869001980405,
+        "type": "member_of",
+        "question": "Which artist was a member of Harry James and His Orchestra?",
+        "expected": "Frank Sinatra"
+      },
+      {
+        "rank": 5,
+        "ms": 6.302196990873199,
+        "type": "member_of",
+        "question": "Which artist was a member of Tommy Dorsey and His Orchestra?",
+        "expected": "Frank Sinatra"
+      },
+      {
+        "rank": 1,
+        "ms": 6.907086994033307,
+        "type": "alias",
+        "question": "Who is also known as Frank Vincent Zappa?",
+        "expected": "Frank Zappa"
+      },
+      {
+        "rank": null,
+        "ms": 7.480114007194061,
+        "type": "alias",
+        "question": "Who is also known as LaMarr Bruister?",
+        "expected": "Frank Zappa"
+      },
+      {
+        "rank": 1,
+        "ms": 7.737951003946364,
+        "type": "alias",
+        "question": "Who is also known as Django Reinhart?",
+        "expected": "Django Reinhardt"
+      },
+      {
+        "rank": 2,
+        "ms": 6.72779799788259,
+        "type": "alias",
+        "question": "Who is also known as Jean Reinhardt?",
+        "expected": "Django Reinhardt"
+      },
+      {
+        "rank": 1,
+        "ms": 7.056868991639931,
+        "type": "member_of",
+        "question": "Which artist was a member of Million Dollar Quartet?",
+        "expected": "Johnny Cash"
+      },
+      {
+        "rank": null,
+        "ms": 6.764878002286423,
+        "type": "side_project",
+        "question": "Tell me about the side project Million Dollar Quartet.",
+        "expected": "Johnny Cash"
+      },
+      {
+        "rank": 1,
+        "ms": 6.328697003482375,
+        "type": "member_of",
+        "question": "Which artist was a member of Crosby, Stills, Nash & Young?",
+        "expected": "Neil Young"
+      },
+      {
+        "rank": 1,
+        "ms": 7.707712997216731,
+        "type": "side_project",
+        "question": "Tell me about the side project Crosby, Stills, Nash & Young.",
+        "expected": "Neil Young"
+      },
+      {
+        "rank": null,
+        "ms": 7.1257180024986155,
+        "type": "member",
+        "question": "Which act has Atticus Ross as a member?",
+        "expected": "Nine Inch Nails"
+      },
+      {
+        "rank": 1,
+        "ms": 4.460919000848662,
+        "type": "alias",
+        "question": "Who is also known as N.I.N.?",
+        "expected": "Nine Inch Nails"
+      },
+      {
+        "rank": 1,
+        "ms": 5.5988630047068,
+        "type": "alias",
+        "question": "Who is also known as Thomas Alan Waits?",
+        "expected": "Tom Waits"
+      },
+      {
+        "rank": 1,
+        "ms": 5.495839002833236,
+        "type": "alias",
+        "question": "Who is also known as Tom Waites?",
+        "expected": "Tom Waits"
+      },
+      {
+        "rank": 2,
+        "ms": 6.609595999179874,
+        "type": "member",
+        "question": "Which act has Bruce Dickinson as a member?",
+        "expected": "Iron Maiden"
+      },
+      {
+        "rank": null,
+        "ms": 7.020708995696623,
+        "type": "member",
+        "question": "Which act has Steve Harris as a member?",
+        "expected": "Iron Maiden"
+      },
+      {
+        "rank": 1,
+        "ms": 6.393750001734588,
+        "type": "alias",
+        "question": "Who is also known as Ella Fitzgerard?",
+        "expected": "Ella Fitzgerald"
+      },
+      {
+        "rank": 1,
+        "ms": 7.0885569948586635,
+        "type": "alias",
+        "question": "Who is also known as Ella Fiztgerald?",
+        "expected": "Ella Fitzgerald"
+      },
+      {
+        "rank": 1,
+        "ms": 7.156936000683345,
+        "type": "alias",
+        "question": "Who is also known as Bolshem People?",
+        "expected": "Ozric Tentacles"
+      },
+      {
+        "rank": 1,
+        "ms": 6.63366999651771,
+        "type": "alias",
+        "question": "Who is also known as Ozrics?",
+        "expected": "Ozric Tentacles"
+      }
+    ]
+  }
+}

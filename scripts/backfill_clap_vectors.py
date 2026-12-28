@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import time
@@ -39,8 +40,9 @@ from urllib.parse import unquote, urlparse
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from karaoke import localcache  # noqa: E402
+from karaoke.osclient import auth_header  # noqa: E402
 
-OPENSEARCH_URL = "http://localhost:9200"
+OPENSEARCH_URL = os.environ.get("OPENSEARCH_URL", "http://os.active.karaoke.internal:30920")
 YT_CACHE = Path.home() / ".local/share/karaoke/youtube"
 _VIDEO_ID = re.compile(r"(?:v=|youtu\.be/)([A-Za-z0-9_-]{11})")
 
@@ -72,7 +74,7 @@ def indexed_track_ids(index: str) -> set[int]:
         req = urllib.request.Request(
             f"{OPENSEARCH_URL}/{index}/_search",
             data=json.dumps(body).encode(),
-            headers={"Content-Type": "application/json"},
+            headers={"Content-Type": "application/json", **auth_header()},
         )
         try:
             hits = json.load(urllib.request.urlopen(req, timeout=30))["hits"]["hits"]

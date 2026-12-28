@@ -1,0 +1,14 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Combined GREEN overlay: all blue/green-capable apps + the green-only components
+# (OpenSearch snapshot repo, Dashboards NodePort). Render with:
+#   kubectl kustomize --enable-helm deploy/kustomize/overlays/green
+# Argo CD points one Application per per-app dir (karaoke/, opensearch/, ...).
+resources:
+  - karaoke
+  - argo-events
+  - opensearch
+  - opensearch-dashboards
+  - external-secrets
+  - external-secrets-store

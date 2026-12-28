@@ -61,6 +61,36 @@ def test_run_records_error_on_failure(mock_connect, mock_update):
     mock_update.assert_called_once_with(7, 'failed', error="RuntimeError: boom")
 
 
+@patch("karaoke.backfill_runner._update_gap_status")
+@patch("karaoke.backfill_runner.localcache.connect")
+def test_run_counts_not_found_separately_from_failed(mock_connect, mock_update, capsys):
+    """A lyrics-not-found miss must not inflate the 'failed' bucket.
+
+    The cron wrapper (karaoke-backfill.py) only exits non-zero on 'failed';
+    an all-not_found run must print not_found > 0 and failed == 0 so the
+    wrapper reports success instead of flagging expected misses as errors.
+    """
+    mock_conn = MagicMock()
+    mock_connect.return_value = mock_conn
+    mock_conn.__enter__.return_value.execute.return_value.fetchall.return_value = [
+        {'gap_id': 1, 'artist': 'A', 'title': 'Not Found'},
+        {'gap_id': 2, 'artist': 'B', 'title': 'Real Error'},
+    ]
+
+    def side_effect(gap_id, artist, title):
+        if title == 'Not Found':
+            raise backfill_runner.LyricsNotFoundError("No lyrics found (LRCLIB or Genius)")
+        raise RuntimeError("network blew up")
+
+    with patch("karaoke.backfill_runner._process_gap", side_effect=side_effect):
+        backfill_runner.run()
+
+    out = capsys.readouterr().out
+    assert "Backfill done: 0 processed, 1 failed, 1 not_found, 2 total." in out
+    mock_update.assert_any_call(1, 'failed', error="LyricsNotFoundError: No lyrics found (LRCLIB or Genius)")
+    mock_update.assert_any_call(2, 'failed', error="RuntimeError: network blew up")
+
+
 @patch("karaoke.backfill_runner.fetch_lrclib")
 def test_find_lyrics_prefers_lrclib(mock_lrclib):
     from karaoke.lyrics import Lyrics

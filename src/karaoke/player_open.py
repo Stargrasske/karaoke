@@ -355,6 +355,22 @@ def try_chrome_cdp_navigate(url: str) -> bool:
     return False
 
 
+def cdp_ensure_play() -> bool:
+    """Ensure playback is active on the kiosk browser over CDP (never pause)."""
+    js = """(() => {
+      const v = document.querySelector('video');
+      if (v) {
+        if (v.paused) v.play().catch(() => {});
+        return true;
+      }
+      const playBtn = document.querySelector('#play-pause-button[aria-label*="Play" i], .play-pause-button[aria-label*="Play" i], button[aria-label*="Play" i], button[aria-label*="Afspelen" i]');
+      if (playBtn) { playBtn.click(); return true; }
+      return false;
+    })()"""
+    reply = _cdp_send("Runtime.evaluate", {"expression": js, "returnByValue": True}, force=True)
+    return bool(reply and reply.get("result", {}).get("result", {}).get("value"))
+
+
 def cdp_play_pause() -> bool:
     """Toggle play/pause on the kiosk browser over CDP."""
     js = """(() => {
@@ -394,10 +410,38 @@ def cdp_previous_track() -> bool:
     return bool(reply and reply.get("result", {}).get("result", {}).get("value"))
 
 
+def cdp_get_av(timeout: float = 2.0) -> str:
+    """Read the active Audio (Song) vs Video mode on YouTube Music over CDP.
+
+    Returns "audio", "video", or "no_av_toggle" when the playing item has no
+    counterpart (the toggle component is absent, or present but reports no
+    counterpart for the current queue item).
+    """
+    js = """(() => {
+      const t = document.querySelector('ytmusic-av-toggle');
+      if (!t || !t.hasAttribute('selected-queue-item-has-counterpart')) return "no_av_toggle";
+      if (t.getAttribute('is-video-playback-mode-selected') === 'true') return "video";
+      if (t.getAttribute('is-audio-playback-mode-selected') === 'true') return "audio";
+      return "unknown";
+    })()"""
+    reply = _cdp_send("Runtime.evaluate", {"expression": js, "returnByValue": True}, timeout=timeout, force=True)
+    val = reply.get("result", {}).get("result", {}).get("value") if reply else None
+    return str(val or "unsupported")
+
+
 def cdp_toggle_av(mode: str | None = None) -> str:
-    """Toggle or set Audio (Song) vs Video mode on YouTube Music over CDP."""
+    """Toggle or set Audio (Song) vs Video mode on YouTube Music over CDP.
+
+    The blind-toggle branch (``mode=None``) reads the real state from
+    ``ytmusic-av-toggle``'s own ``is-video-playback-mode-selected`` attribute,
+    not the song/video buttons' ``.selected`` class or ``aria-selected`` --
+    verified live, those never reflect the actual mode (always false/null), so
+    reading them made the blind toggle always land on audio regardless of the
+    starting state.
+    """
     target_mode = mode or ""
     js = f"""(() => {{
+      const toggle = document.querySelector('ytmusic-av-toggle');
       const songBtn = document.querySelector('ytmusic-av-toggle .song-button, button.song-button');
       const videoBtn = document.querySelector('ytmusic-av-toggle .video-button, button.video-button');
       if (!songBtn || !videoBtn) return "no_av_toggle";
@@ -409,13 +453,13 @@ def cdp_toggle_av(mode: str | None = None) -> str:
         videoBtn.click();
         return "video";
       }}
-      const isSongActive = songBtn.classList.contains('selected') || songBtn.getAttribute('aria-selected') === 'true';
-      if (isSongActive) {{
-        videoBtn.click();
-        return "video";
-      }} else {{
+      const isVideoActive = toggle && toggle.getAttribute('is-video-playback-mode-selected') === 'true';
+      if (isVideoActive) {{
         songBtn.click();
         return "audio";
+      }} else {{
+        videoBtn.click();
+        return "video";
       }}
     }})()"""
     reply = _cdp_send("Runtime.evaluate", {"expression": js, "returnByValue": True}, force=True)
@@ -445,6 +489,128 @@ def cdp_toggle_repeat() -> bool:
     return bool(reply and reply.get("result", {}).get("result", {}).get("value"))
 
 
+def cdp_set_ytmusic_autoplay(enabled: bool) -> "bool | None":
+    """Force YouTube Music's own queue-panel 'Autoplay' (automix) toggle.
+
+    That toggle controls whether YT Music auto-continues into its own mix/
+    radio suggestions when the active item ends. With a local queue driving
+    playback (the queue follower / Keep Going autopilot), it must stay off:
+    otherwise YT Music can load its own next track at the same moment the
+    follower advances to the correct queue row, racing it.
+
+    Idempotent (reads ``aria-pressed`` and clicks only on a mismatch) and
+    locale-independent (keyed by the stable element id, not visible text).
+    Returns the resulting state, or ``None`` when the control was not found
+    (e.g. the queue/player page was never opened in this kiosk session).
+    """
+    want = "true" if enabled else "false"
+    js = f"""(() => {{
+      const t = document.querySelector('#automix');
+      if (!t) return null;
+      const current = t.getAttribute('aria-pressed') === 'true';
+      const want = {want};
+      if (current !== want) {{ t.click(); }}
+      return want;
+    }})()"""
+    reply = _cdp_send("Runtime.evaluate", {"expression": js, "returnByValue": True}, force=True)
+    if not reply:
+        return None
+    return reply.get("result", {}).get("result", {}).get("value")
+
+
+def cdp_queue_next_video(video_id: str) -> bool:
+    """Insert a video ID directly as 'Play Next' in YouTube Music's web player queue via CDP."""
+    if not video_id:
+        return False
+    clean_vid = video_id.strip()
+    js = f"""(() => {{
+      const vid = '{clean_vid}';
+      // Method 1: Dispatch YouTube Music's internal web component action
+      try {{
+        const app = document.querySelector('ytmusic-app');
+        if (app && app.dispatchEvent) {{
+          app.dispatchEvent(new CustomEvent('yt-action', {{
+            bubbles: true,
+            composed: true,
+            detail: {{
+              actionName: 'ytmusic_add_to_queue',
+              args: [{{ videoId: vid, insertPosition: 'INSERT_AFTER_CURRENT' }}]
+            }}
+          }}));
+          return true;
+        }}
+      }} catch(e) {{}}
+
+      // Method 2: Custom queue API dispatch fallback
+      try {{
+        window.dispatchEvent(new CustomEvent('yt-navigate-queue', {{
+          detail: {{ videoId: vid, playNext: true }}
+        }}));
+        return true;
+      }} catch(e) {{}}
+      return false;
+    }})()"""
+    reply = _cdp_send("Runtime.evaluate", {"expression": js, "returnByValue": True}, force=True)
+    return bool(reply and reply.get("result", {}).get("result", {}).get("value"))
+
+
+def cdp_queue_add_video(video_id: str) -> bool:
+    """Append a video ID to the end of YouTube Music's web player queue via CDP."""
+    if not video_id:
+        return False
+    clean_vid = video_id.strip()
+    js = f"""(() => {{
+      const vid = '{clean_vid}';
+      try {{
+        const app = document.querySelector('ytmusic-app');
+        if (app && app.dispatchEvent) {{
+          app.dispatchEvent(new CustomEvent('yt-action', {{
+            bubbles: true,
+            composed: true,
+            detail: {{
+              actionName: 'ytmusic_add_to_queue',
+              args: [{{ videoId: vid, insertPosition: 'INSERT_AT_END' }}]
+            }}
+          }}));
+          return true;
+        }}
+      }} catch(e) {{}}
+      return false;
+    }})()"""
+    reply = _cdp_send("Runtime.evaluate", {"expression": js, "returnByValue": True}, force=True)
+    return bool(reply and reply.get("result", {}).get("result", {}).get("value"))
+
+
+def cdp_get_queue_state() -> dict:
+    """Inspect YouTube Music's active in-browser queue over CDP."""
+    js = """(() => {
+      const items = Array.from(document.querySelectorAll('ytmusic-player-queue-item'));
+      const state = items.map((el, idx) => {
+        const titleEl = el.querySelector('.song-title, .title');
+        const artistEl = el.querySelector('.byline, .author');
+        const isSelected = el.hasAttribute('selected') || el.classList.contains('selected');
+        return {
+          index: idx,
+          selected: isSelected,
+          title: titleEl ? titleEl.innerText.strip() : '',
+          artist: artistEl ? artistEl.innerText.strip() : ''
+        };
+      });
+      return JSON.stringify({count: items.length, items: state});
+    })()"""
+    reply = _cdp_send("Runtime.evaluate", {"expression": js, "returnByValue": True}, force=True)
+    if reply and "result" in reply:
+        import json
+        raw = reply.get("result", {}).get("result", {}).get("value")
+        if raw:
+            try:
+                return json.loads(raw)
+            except Exception:
+                pass
+    return {"count": 0, "items": []}
+
+
+
 # Reads the page's own <video> element. MPRIS reports a position but not
 # reliably whether a track *finished*: when YouTube Music moves on to its own
 # suggestion the metadata simply changes, which is indistinguishable from the
@@ -460,12 +626,20 @@ _PLAYBACK_JS = """(() => {
     v.muted = true;
   }
   if (!v) return JSON.stringify({present: false, casting: isCasting});
+  // YouTube Music streams the whole queue through one <video>: its
+  // currentTime and duration keep counting across songs (43 minutes into a
+  // session while the song was at 1:57). The YouTube player object reports
+  // the current song, as MPRIS does; the bare element is the fallback.
+  const p = document.querySelector('#movie_player');
+  const songPos = p && typeof p.getCurrentTime === 'function' ? p.getCurrentTime() : NaN;
+  const songDur = p && typeof p.getDuration === 'function' ? p.getDuration() : NaN;
+  const own = isFinite(songPos) && isFinite(songDur) && songDur > 0;
   return JSON.stringify({
     present: true,
     ended: !!v.ended,
     paused: !!v.paused,
-    position: v.currentTime || 0,
-    duration: (isFinite(v.duration) ? v.duration : 0) || 0,
+    position: own ? songPos : (v.currentTime || 0),
+    duration: own ? songDur : ((isFinite(v.duration) ? v.duration : 0) || 0),
     readyState: v.readyState || 0,
     muted: !!v.muted,
     casting: isCasting,

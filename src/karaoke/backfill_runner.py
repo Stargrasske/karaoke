@@ -17,6 +17,18 @@ from .source_select import select_best_source
 # ranks above a guitar cover only once several results are compared.
 SEARCH_CANDIDATES = 5
 
+
+class LyricsNotFoundError(RuntimeError):
+    """No lyrics exist for this track on any source we check.
+
+    This is an expected, permanent miss (the track just isn't on LRCLIB or
+    Genius) — not a crash, a network blip, or a bug. It's tracked separately
+    from other failures so a run full of ordinary misses doesn't read as
+    broken: see the ``not_found`` counter in :func:`run` and the exit-code
+    logic in ``~/.hermes/scripts/karaoke-backfill.py``.
+    """
+
+
 def run(
     *,
     retry_failed: bool = False,
@@ -49,19 +61,26 @@ def run(
             params.append(limit)
         gaps = conn.execute(sql, params).fetchall()
 
-    ok = failed = 0
+    ok = failed = not_found = 0
     for gap in gaps:
         print(f"Processing gap: {gap['artist']} - {gap['title']}")
         try:
             _process_gap(gap['gap_id'], gap['artist'], gap['title'])
             _update_gap_status(gap['gap_id'], 'processed')
             ok += 1
+        except LyricsNotFoundError as e:
+            print(f"  Failed: {e}")
+            _update_gap_status(gap['gap_id'], 'failed', error=f"{type(e).__name__}: {e}")
+            not_found += 1
         except Exception as e:
             print(f"  Failed: {e}")
             _update_gap_status(gap['gap_id'], 'failed', error=f"{type(e).__name__}: {e}")
             failed += 1
 
-    print(f"\nBackfill done: {ok} processed, {failed} failed, {len(gaps)} total.")
+    print(
+        f"\nBackfill done: {ok} processed, {failed} failed, "
+        f"{not_found} not_found, {len(gaps)} total."
+    )
 
 
 # A real song's lyrics run to hundreds of characters. Anything shorter is a
@@ -163,7 +182,7 @@ def _process_gap(gap_id: int, artist: str, title: str) -> None:
     print("  Searching for lyrics...")
     lyrics = _find_lyrics(artist, title)
     if not (lyrics.synced_raw or lyrics.plain):
-        raise RuntimeError("No lyrics found (LRCLIB or Genius)")
+        raise LyricsNotFoundError("No lyrics found (LRCLIB or Genius)")
 
     # 2. Already timed? Store and stop — no download, no transcription.
     if lyrics.synced_raw:

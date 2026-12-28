@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# OpenSearch Dashboards via the upstream Helm chart (pinned 3.8.0).
+# Pulled charts land in ./charts (gitignored).
+helmCharts:
+  - name: opensearch-dashboards
+    repo: https://opensearch-project.github.io/helm-charts
+    version: 3.8.0
+    releaseName: opensearch-dashboards
+    namespace: default
+    valuesFile: values.yaml

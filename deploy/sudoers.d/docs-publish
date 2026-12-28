@@ -1,0 +1,6 @@
+# Install: sudo install -o root -g root -m 0755 scripts/docs-publish /usr/local/sbin/docs-publish
+#          sudo install -o root -g root -m 0440 deploy/sudoers.d/docs-publish /etc/sudoers.d/docs-publish
+#          sudo visudo -cf /etc/sudoers.d/docs-publish
+# Lets tina publish pre-built Quartz sites without a password (for fleet-hub-split.timer auto-publish),
+# scoped to the fixed, root-owned docs-publish wrapper, which allowlists the site argument.
+tina ALL=(root) NOPASSWD: /usr/local/sbin/docs-publish

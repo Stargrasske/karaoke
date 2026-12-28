@@ -1,0 +1,18 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Karaoke app base: wraps the existing deploy/k8s tree (namespace, pvc, postgres,
+# deployment, service, rabbitmq). The postgres image is 18 in deploy/k8s itself (matches the host, dump/restore both
+# ways); the pin below only keeps the overlay explicit. The RabbitMQ login comes from the ExternalSecret in
+# ../external-secrets-store (needs the external-secrets apps; see docs/platform-services.md, fresh install order).
+# The Postgres password and the API's KARAOKE_PG_URL are still plain dev values in deploy/k8s (next to move to OpenBao).
+namespace: karaoke
+
+resources:
+  - ../../../k8s
+
+images:
+  - name: karaoke-api
+    newTag: dev
+  - name: postgres
+    newTag: 18-alpine

@@ -1,6 +1,8 @@
 """OpenSearch client + index bootstrap for karaoke-000."""
 from __future__ import annotations
 
+import base64
+import os
 from typing import Any
 
 from opensearchpy import OpenSearch
@@ -8,10 +10,33 @@ from opensearchpy import OpenSearch
 from .config import settings
 
 
+def auth() -> tuple[str, str] | None:
+    """The OpenSearch login this process should use, or None (works while the cluster still allows anonymous access).
+
+    An explicit ``OS_USER``/``OS_PASSWORD`` pair wins: that is the read-everything ``backup`` login the backup and ops scripts
+    source from ``$XDG_RUNTIME_DIR/karaoke/backup.env``. Otherwise the service's own login (role ``karaoke_app``,
+    ``OPENSEARCH_USER``/``OPENSEARCH_PASSWORD``), rendered from OpenBao by scripts/bao_env.py.
+    """
+    for user_var, pass_var in (("OS_USER", "OS_PASSWORD"), ("OPENSEARCH_USER", "OPENSEARCH_PASSWORD")):
+        user, password = os.environ.get(user_var), os.environ.get(pass_var)
+        if user and password:
+            return (user, password)
+    return None
+
+
+def auth_header() -> dict[str, str]:
+    """:func:`auth` as an HTTP ``Authorization`` header, for stdlib ``urllib`` callers (which cannot take a login in the URL)."""
+    creds = auth()
+    if not creds:
+        return {}
+    return {"Authorization": "Basic " + base64.b64encode(f"{creds[0]}:{creds[1]}".encode()).decode()}
+
+
 def client() -> OpenSearch:
     """Return an OpenSearch client for the configured endpoint."""
     return OpenSearch(
         hosts=[settings.opensearch_url],
+        http_auth=auth(),
         http_compress=True,
         use_ssl=settings.opensearch_url.startswith("https"),
         verify_certs=False,
@@ -102,6 +127,36 @@ def index_body() -> dict[str, Any]:
                 "broad_genres": {"type": "keyword"},
                 "audio_genre": {"type": "keyword"},
                 "audio_genre_runner_up": {"type": "keyword"},
+                "genre_score": {"type": "float"},
+                "genre_runner_up_score": {"type": "float"},
+                # Audio-derived Mood v2 (track_moods) and Chords v2 (track_chords).
+                # ``dominant_mood`` above is lyric sentiment; these come from the
+                # sound. Only current-version rows are indexed.
+                "audio_mood": {"type": "keyword"},
+                "audio_feeling": {"type": "keyword"},
+                "mood_arc": {"type": "keyword"},
+                "feeling_arc": {"type": "keyword"},
+                "mood_version": {"type": "integer"},
+                "mood_swing_count": {"type": "integer"},
+                "mood_swings_per_minute": {"type": "float"},
+                "mood_borderline_share": {"type": "float"},
+                "mood_share_happy": {"type": "float"},
+                "mood_share_angry": {"type": "float"},
+                "mood_share_tender": {"type": "float"},
+                "mood_share_sad": {"type": "float"},
+                "chords_version": {"type": "integer"},
+                "harmony_style": {"type": "keyword"},
+                "key_mode": {"type": "keyword"},
+                "key_tonic": {"type": "integer"},
+                "blues_score": {"type": "float"},
+                "dominant_share": {"type": "float"},
+                "cadences_per_minute": {"type": "float"},
+                "fifth_chains_per_minute": {"type": "float"},
+                "ii_v_i": {"type": "integer"},
+                "tritone_subs": {"type": "integer"},
+                "secondary_dominants": {"type": "integer"},
+                "backdoor": {"type": "integer"},
+                "andalusian": {"type": "integer"},
                 "sentiment_hits": {"type": "integer"},
                 "sentiment_vector": {
                     "type": "knn_vector",

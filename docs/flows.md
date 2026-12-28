@@ -52,7 +52,7 @@ prefix comparison is stable across restarts.
 ### Lyric resolution for a detection
 
 Once a mode is chosen, `detect.resolve_lyrics()` turns it into
-`(artist, title, lyrics)` from the local SQLite cache, preferring the canonical
+`(artist, title, lyrics)` from the local PostgreSQL cache, preferring the canonical
 URL over the often-stale browser artist/title.
 
 ```mermaid
@@ -312,7 +312,7 @@ flowchart TD
 
 ### Why each guard is there
 
-**Never downgrade synced lyrics.** If SQLite already holds approved synced
+**Never downgrade synced lyrics.** If PostgreSQL already holds approved synced
 lyrics for a track, an untimed plain text payload from the YouTube Music lyrics
 panel or captions will never overwrite or erase the timestamps.
 
@@ -368,3 +368,78 @@ against the track's 194.5s), and alignment produced 1630 characters of LRC.
 Note that adding `sync` to the queue required **restarting the workers**: they
 are long-running, and until they were restarted they accepted the task, ran the
 `analysis` half they knew about, and silently skipped the rest.
+
+## MPRIS D-Bus Event Flow (`org.mpris.MediaPlayer2.karaoke`)
+
+The virtual MPRIS D-Bus service (`karaoke-mpris`) acts as a bridge between Linux OS desktop media controls (system tray, media keys, KDE Connect) and the Karaoke playback targets (Chrome CDP, Spotify API, or local players).
+
+```mermaid
+flowchart TD
+    A[Desktop Media Keys / System Tray] -->|D-Bus Calls: Play, Pause, Next, Prev| B[org.mpris.MediaPlayer2.karaoke]
+    B -->|CDP Command| C[Chrome CDP Kiosk]
+    B -->|Publish Event| D[RabbitMQ Exchange: celeryev\nrouting: karaoke.control.*]
+    D -->|Mirror Event| E[Argo Events AMQP EventSource]
+    E -->|PUT Event| F[OpenSearch karaoke-events Ledger]
+    F -->|Poll Ledger /api/events/recent| G[WebTUI / Admin TUI\nReactive In-Place Refresh]
+```
+
+## Bi-Directional YouTube Music Playlist Sync Flow
+
+`karaoke-ytmusic-playlist --sync --bidirectional` performs differential synchronization between local PostgreSQL (`KARAOKE_PG_URL`) and YouTube Music playlists.
+
+```mermaid
+flowchart TD
+    A[YT Music Playlist API] <-->|get_playlist_tracks| B[bidirectional_sync_ytmusic_playlist]
+    B -->|Remote Additions| C[Import Track & Source into PostgreSQL]
+    C -->|Auto-Fetch| D[LRCLIB / Whisper Synced Lyrics]
+    B -->|Local Additions| E[Export Synced Tracks to YT Music]
+    D -->|Emit Task Event| F[RabbitMQ / Argo Events Ledger]
+```
+
+## WebTUI Live Queue Highlight & Auto-Follow Flow
+
+On startup or page reload, WebTUI detects active desktop player playback, locks onto the playing playlist, and moves the local queue table cursor in real time.
+
+```mermaid
+flowchart TD
+    A[WebTUI Mount / Page Reload] --> B[detect.detect_active]
+    B -->|Track Active| C[Enable Follow Queue Mode: play_once=True]
+    C --> D[Match Track in Queue or Prepend Row 0]
+    D --> E[Update _queue_at Index]
+    E --> F[Render Queue '>' Indicator]
+    F --> G[Move DataTable Cursor to Active Row]
+```
+
+
+## One Live Queue (dashboard, graph, AI DJ, TUI)
+
+There is exactly one playback queue: the single `active_queue_state` row,
+edited only through `karaoke.live_queue` (a locked read-modify-write via
+`localcache.mutate_active_queue`, so concurrent writers cannot drop each
+other's songs). `karaoke-queue-follow.service` plays it.
+
+```mermaid
+flowchart LR
+    D[Dashboard Up Next<br/>clear · remove · play next · shuffle] -->|/api/queue/*| Q[(active_queue_state)]
+    G[Dashboard graph<br/>right-click Queue next] -->|/api/song/queue| Q
+    B[AI DJ booth chip] -->|/api/song/queue| Q
+    M[AI DJ MCP tools<br/>queue_next_in_player · edit_live_queue] --> Q
+    C[:8888 graph collector<br/>➕ Add to queue] -->|/api/collection/enqueue| Q
+    T[TUI a / C / U] --> Q
+    R[Radio / mic detection<br/>Keep going: 5 per new song] -->|radio_keep_going_refill| Q
+    Q --> F[queue follower] --> K[kiosk player]
+    Q -->|updated_at poll| T
+```
+
+- **Clear** drops everything after the current song; the playing song keeps playing.
+- **Queue next** on a song that is already upcoming moves it up instead of duplicating it.
+- The follower re-navigates only when the *song* at `current_index` changes, so
+  queueing or removing other rows never restarts the playing track, and it
+  advances by updating `current_index` alone.
+- The AI DJ's `dj-list` is a saved playlist, not a queue; the graph collector's
+  **▶ Play queue** still replaces the live queue on purpose.
+- With Keep going on and an empty queue, radio mode fills it from what it
+  hears: 5 matches per new song, up to 25, then the oldest 5 rotate out
+  ([Radio mode → Keep Going](modes/radio.md#keep-going-from-the-radio-collectionradio_keep_going_refill)).
+- Endpoints: `GET /api/queue`, `POST /api/queue/{add,clear,remove,move,shuffle}`
+  on the dashboard BFF (:8900); `POST /api/collection/enqueue` on :8888.

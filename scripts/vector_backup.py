@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import gzip
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
@@ -42,11 +43,12 @@ from typing import Any, Iterator
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from karaoke import localcache  # noqa: E402
+from karaoke.osclient import auth_header  # noqa: E402
 from karaoke.audio_vector import AUDIO_INDEX  # noqa: E402
 from karaoke.clap_vector import CLAP_INDEX  # noqa: E402
 from karaoke.key_progression import PROGRESSION_INDEX  # noqa: E402
 
-OPENSEARCH_URL = "http://localhost:9200"
+OPENSEARCH_URL = os.environ.get("OPENSEARCH_URL", "http://os.active.karaoke.internal:30920")
 
 #: Only audio-derived indexes. Text indexes are deliberately excluded: they are
 #: rebuildable from Postgres and are two orders of magnitude larger.
@@ -64,7 +66,7 @@ def _os_request(path: str, body: dict[str, Any] | None = None,
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(
         f"{OPENSEARCH_URL}{path}", data=data, method=method,
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", **auth_header()},
     )
     with urllib.request.urlopen(req, timeout=30) as resp:
         return json.load(resp)
@@ -275,7 +277,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
             body = "\n".join(lines) + "\n"
             req = urllib.request.Request(
                 f"{OPENSEARCH_URL}/_bulk", data=body.encode(), method="POST",
-                headers={"Content-Type": "application/x-ndjson"},
+                headers={"Content-Type": "application/x-ndjson", **auth_header()},
             )
             with urllib.request.urlopen(req, timeout=60) as resp:
                 result = json.load(resp)
